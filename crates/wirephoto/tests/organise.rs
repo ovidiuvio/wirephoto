@@ -366,6 +366,42 @@ async fn albums_hold_references_in_their_own_order() {
         .collect();
     assert_eq!(by["Lisbon"], 2);
     assert_eq!(by["Best"], 1);
+    let best_held = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "Best")
+        .unwrap();
+    assert_eq!(best_held["entries"], json!([a]), "which of them it holds");
+    // Several albums at once, in one batch.
+    let more = t
+        .ok(
+            "POST",
+            "/v1/collections",
+            json!({"kind": "album", "name": "More"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = t
+        .ok(
+            "POST",
+            "/v1/batch",
+            json!({"requests": [
+                {"method": "POST", "path": format!("/v1/collections/{more}/items"), "body": {"ids": [b]}},
+                {"method": "POST", "path": format!("/v1/collections/{best}/items"), "body": {"ids": [b]}},
+            ]}),
+        )
+        .await;
+    let statuses: Vec<i64> = v["responses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["status"].as_i64().unwrap())
+        .collect();
+    assert_eq!(statuses, [200, 200], "{v}");
+    assert_eq!(t.get(&format!("/v1/collections/{more}")).await["count"], 1);
     let v = t.get(&format!("/v1/entries/{a}?include=albums")).await;
     assert_eq!(v["albums"], 2);
 

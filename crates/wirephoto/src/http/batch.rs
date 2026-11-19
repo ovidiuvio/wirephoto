@@ -20,8 +20,10 @@ pub const MAX_BATCH: usize = 100;
 fn allowed(method: &Method, path: &str) -> bool {
     let p = path.split('?').next().unwrap_or("");
     let entries = p == "/v1/entries" || p.starts_with("/v1/entries/");
+    // Albums and annotations too: a selection added to several albums is one batch (docs/proposal.md, 6.13).
+    let organise = p == "/v1/annotations" || p.starts_with("/v1/collections");
     let bytes = p.contains("/content") || p.contains("/preview/") || p.contains("/children/");
-    entries
+    (entries || organise)
         && !bytes
         && matches!(
             *method,
@@ -134,5 +136,8 @@ mod tests {
         assert!(!allowed(&Method::GET, "/v1/entries/ent_1/content"));
         assert!(!allowed(&Method::POST, "/v1/batch"));
         assert!(!allowed(&Method::GET, "/v1/changes"));
+        assert!(allowed(&Method::POST, "/v1/collections/col_1/items"));
+        assert!(allowed(&Method::POST, "/v1/annotations"));
+        assert!(!allowed(&Method::GET, "/v1/admin/status"));
     }
 }

@@ -18,6 +18,8 @@
   // ---- Add to albums ------------------------------------------------------------------------------------------
   let albums = $state<Collection[] | null>(null);
   let holding = $state<Record<string, number>>({});
+  // Which of the photos each album already holds (from /v1/collections/holding): what Undo puts back.
+  let heldBy = new Map<string, Set<string>>();
   let want = $state<Record<string, 'add' | 'remove'>>({});
   let filter = $state('');
   let busy = $state(false);
@@ -25,12 +27,12 @@
   let error = $state('');
 
   if (d.kind === 'albums') {
-    Promise.all([api.collections({ kind: 'album' }), api.holding(ids), api.sharedWithMe().catch(() => ({ items: [] as { id: string; role: string }[] }))]).then(
-      ([c, h, sh]) => {
+    Promise.all([api.collections({ kind: 'album' }), api.holding(ids)]).then(
+      ([c, h]) => {
         // Albums one may add to: one's own, ones one edits, and ones shared with one as a contributor.
-        const adds = new Set(sh.items.filter((x) => x.role === 'contributor' || x.role === 'editor').map((x) => x.id));
-        albums = c.items.filter((a) => a.access === 'edit' || adds.has(a.id)).sort((a, b) => (a.updated < b.updated ? 1 : -1));
+        albums = c.items.filter((a) => a.access === 'edit' || a.role === 'contributor').sort((a, b) => (a.updated < b.updated ? 1 : -1));
         holding = Object.fromEntries(h.items.map((x) => [x.id, x.count]));
+        heldBy = new Map(h.items.map((x) => [x.id, new Set(x.entries || [])]));
       },
       (e) => {
         error = (e as Error).message;
@@ -70,34 +72,24 @@
     }
   }
 
-  // Which of the photos each half-ticked album holds, so Undo puts back exactly what was there.
-  async function members(): Promise<Map<string, Set<string>>> {
-    const out = new Map<string, Set<string>>();
-    const half = changes.filter(([id]) => (holding[id] || 0) > 0 && (holding[id] || 0) < ids.length);
-    if (!half.length || ids.length > 100) return out;
-    const r = await api.batch(ids.map((id) => ({ method: 'GET', path: '/v1/entries/' + encodeURIComponent(id) + '/collections' })));
-    r.responses.forEach((x, i) => {
-      for (const c of (x.body?.items || []) as Collection[]) {
-        if (!out.has(c.id)) out.set(c.id, new Set());
-        out.get(c.id)!.add(ids[i]);
-      }
-    });
-    return out;
-  }
-
   async function apply() {
     busy = true;
     const done: { a: Collection; op: 'add' | 'remove' }[] = [];
-    const had = await members().catch(() => new Map<string, Set<string>>());
-    const before = (id: string): string[] => ((holding[id] || 0) >= ids.length ? ids : (holding[id] || 0) === 0 ? [] : [...(had.get(id) || [])]);
+    const before = (id: string): string[] => [...(heldBy.get(id) || [])];
     try {
-      // One request per album: /v1/batch takes /v1/entries requests only.
-      for (const [id, op] of changes) {
-        const a = albums!.find((x) => x.id === id)!;
-        if (op === 'add') await api.addItems(id, ids);
-        else await api.removeItems(id, ids);
-        done.push({ a, op });
-      }
+      // Every album in one /v1/batch; each answers on its own.
+      const r = await api.batch(
+        changes.map(([id, op]) => ({
+          method: op === 'add' ? 'POST' : 'DELETE',
+          path: '/v1/collections/' + encodeURIComponent(id) + '/items',
+          body: { ids },
+        })),
+      );
+      r.responses.forEach((x, i) => {
+        const [id, op] = changes[i];
+        if (x.status >= 200 && x.status < 300) done.push({ a: albums!.find((y) => y.id === id)!, op });
+      });
+      if (done.length < changes.length) throw new Error('Some albums could not be changed');
     } catch (e) {
       fail('Could not change the albums', e);
     }

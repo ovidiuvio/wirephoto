@@ -107,6 +107,8 @@ export interface Collection {
   owner: { id: string; name: string };
   mine: boolean;
   access: 'edit' | 'view';
+  /// Through a share: the caller's role.
+  role?: ShareRole | null;
   name: string;
   description?: string | null;
   rules?: string | null;
@@ -423,7 +425,8 @@ export const api = {
     patch<null>('/v1/collections/' + encodeURIComponent(id) + '/items', { id: item, caption }),
   removeItems: (id: string, ids: string[]) =>
     call<{ removed: number }>('DELETE', '/v1/collections/' + encodeURIComponent(id) + '/items', { body: { ids } }),
-  holding: (ids: string[]) => post<{ items: { id: string; name: string; count: number; of: number }[] }>('/v1/collections/holding', { ids }),
+  holding: (ids: string[]) =>
+    post<{ items: { id: string; name: string; count: number; of: number; entries?: string[] }[] }>('/v1/collections/holding', { ids }),
   entryCollections: (id: string) => get<{ items: Collection[] }>('/v1/entries/' + encodeURIComponent(id) + '/collections'),
   annotate: (id: string, set: AnnotationSet) => patch<Annotations>('/v1/entries/' + encodeURIComponent(id) + '/annotations', set),
   annotateMany: (ids: string[], set: AnnotationSet) => post<{ updated: number }>('/v1/annotations', { ids, set }),

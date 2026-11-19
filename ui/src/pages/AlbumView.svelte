@@ -248,13 +248,8 @@
   const sets = $derived(all.filter((c) => c.kind === 'set' && c.access === 'edit'));
   const infoEntry = $derived(anchor.id ? selection.get(anchor.id) || null : null);
 
-  // A member's role in an album shared with them (GET /v1/shared): contributors add photos and upload too.
-  let role = $state<string | null>(null);
-  $effect(() => {
-    const a = album;
-    if (a && !a.mine && feature('shares')) api.sharedWithMe().then((r) => (role = r.items.find((c) => c.id === a.id)?.role || null), () => {});
-  });
-  const contributes = $derived(editable || role === 'contributor' || role === 'editor');
+  // A member's role in an album shared with them: contributors add photos and upload too.
+  const contributes = $derived(editable || album?.role === 'contributor' || album?.role === 'editor');
   const canUpload = $derived(isAlbum && contributes);
 
   $effect(() => {
@@ -287,7 +282,7 @@
             {#if album.kind === 'smart'}<span class="pill acc">SMART</span>{/if}
           </h1>
           <p>
-            {plural(album.count, 'photo')} · {album.mine ? 'yours' : album.owner.name + '’s'}{role ? ' · you ' + (role === 'viewer' ? 'can see it' : role === 'contributor' ? 'can add photos' : 'can edit it') : ''} · updated {shortDate(new Date(album.updated))}
+            {plural(album.count, 'photo')} · {album.mine ? 'yours' : album.owner.name + '’s'}{album.role ? ' · you ' + (album.role === 'viewer' ? 'can see it' : album.role === 'contributor' ? 'can add photos' : 'can edit it') : ''} · updated {shortDate(new Date(album.updated))}
             {#if album.description}<br />{album.description}{:else if editable}<br /><button class="edt t3" type="button" onclick={() => (edit = { kind: 'describe', text: '', busy: false, error: '' })}>Add a description</button>{/if}
           </p>
         </div>

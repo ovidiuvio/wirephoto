@@ -318,6 +318,11 @@ async fn an_album_shared_with_a_person_shows_them_its_photos_and_nothing_else() 
     let v = t.get_as(&t.bob, "/v1/shared").await;
     assert_eq!(v["items"][0]["id"], album);
     assert_eq!(v["items"][0]["role"], "viewer");
+    let card = t.get_as(&t.bob, &format!("/v1/collections/{album}")).await;
+    assert_eq!(
+        (card["role"].as_str(), card["mine"].as_bool()),
+        (Some("viewer"), Some(false))
+    );
     assert_eq!(v["items"][0]["count"], 2, "counted as Ana sees it");
     assert_eq!(v["items"][0]["sharedBy"]["name"], "Ana");
     assert!(

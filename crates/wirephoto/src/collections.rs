@@ -492,6 +492,8 @@ pub fn to_json(app: &App, p: &Principal, cols: &[Col]) -> ApiResult<Vec<J>> {
             "parent": c.parent,
             "owner": {"id": owner, "name": names.get(&owner).cloned().unwrap_or_default()},
             "mine": is_mine(p, c),
+            // Through a share: viewer, contributor or editor.
+            "role": shared_role(app, p, c).map(|r| r.as_str()),
             "access": access,
             "name": c.name,
             "description": c.description,
@@ -1019,28 +1021,32 @@ pub fn holding(app: &App, p: &Principal, ids: &[String]) -> ApiResult<Vec<J>> {
         .filter(|c| c.kind == ColKind::Album)
         .map(|c| (c.id.clone(), c))
         .collect();
-    let counts: Vec<(String, i64)> = app.state.read(|c| {
+    let pairs: Vec<(String, String)> = app.state.read(|c| {
         let mut out = Vec::new();
         for chunk in ids.chunks(500) {
             let mut st = c.prepare(&format!(
-                "SELECT collection, COUNT(*) FROM collection_items WHERE entry IN ({}) GROUP BY collection",
+                "SELECT collection, entry FROM collection_items WHERE entry IN ({})",
                 marks(chunk.len())
             ))?;
-            for r in st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok((r.get(0)?, r.get(1)?)))? {
+            for r in st.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })? {
                 out.push(r?);
             }
         }
         Ok(out)
     })?;
-    let mut by: HashMap<String, i64> = HashMap::new();
-    for (c, n) in counts {
-        *by.entry(c).or_default() += n;
+    let mut by: HashMap<String, Vec<String>> = HashMap::new();
+    for (c, e) in pairs {
+        by.entry(c).or_default().push(e);
     }
+    // Per album: how many of the ids it holds, and which (so an Undo can put back exactly what it held).
     let mut out: Vec<J> = by
         .into_iter()
-        .filter_map(|(id, n)| {
-            mine.get(&id)
-                .map(|c| json!({"id": id, "name": c.name, "count": n, "of": ids.len()}))
+        .filter_map(|(id, held)| {
+            mine.get(&id).map(|c| {
+                json!({"id": id, "name": c.name, "count": held.len(), "of": ids.len(), "entries": held})
+            })
         })
         .collect();
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

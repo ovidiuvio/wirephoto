@@ -624,8 +624,11 @@ references: a photo can be in any number of albums, and removing it from one nev
 | `POST /v1/collections/{id}/items` | `{ids, before?}` → `{added, already}` (idempotent) |
 | `PATCH /v1/collections/{id}/items` | `{ids, before}` moves them (`before` null: to the end); `{id, caption}` |
 | `DELETE /v1/collections/{id}/items` | `{ids}` → `{removed}` |
-| `POST /v1/collections/holding` | `{ids}` → `{items: [{id, name, count, of}]}`: the picker's ticks |
+| `POST /v1/collections/holding` | `{ids}` → `{items: [{id, name, count, of, entries}]}`: the picker's ticks, and which of the ids each album holds |
 | `GET /v1/entries/{id}/collections` | The caller's albums holding it |
+
+Collections shared with the caller carry `role` (`viewer`, `contributor`, `editor`). `/v1/batch` takes requests
+to `/v1/collections…` and `/v1/annotations` too, so a selection goes into several albums in one request.
 
 **Uploading into an album**: `POST /v1/uploads/target {collection}` gives its landing folder (made, when it has
 none, as a folder named after the album in the uploader's upload folder); upload there with tus and
