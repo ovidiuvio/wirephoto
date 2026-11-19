@@ -10,7 +10,7 @@
   interface Info {
     title?: string;
     count?: number;
-    cover?: Item | null;
+    cover?: (Item & { focus?: string | null }) | null;
     allow?: string[];
     maxPreview?: number | null;
     expires?: string | null;
@@ -146,6 +146,11 @@
     else if (dy > 90) at = null;
   }
 
+  // The album's chosen focal point ("x,y" in 0–1), else the middle.
+  function focusPosition(f: string | null | undefined): string {
+    const [x, y] = (f || '').split(',').map(Number);
+    return Number.isFinite(x) && Number.isFinite(y) ? `${x * 100}% ${y * 100}%` : '50% 50%';
+  }
   const coverUrl = $derived(info?.cover?.preview?.replace('{size}', String(Math.min(max, 1280))) || '');
   const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
   const allows = (a: string) => !!info?.allow?.includes(a);
@@ -170,7 +175,7 @@
     </div>
   {:else}
     <header class="banner" style:background-color={info.cover?.color || '#1c1c1e'}>
-      {#if coverUrl}<img src={coverUrl} alt="" />{/if}
+      {#if coverUrl}<img src={coverUrl} alt="" style:object-position={focusPosition(info.cover?.focus)} />{/if}
       <div class="bin">
         <h1>{info.title || 'Photos'}</h1>
         <p>{info.count === 1 ? '1 photo' : (info.count || 0).toLocaleString() + ' photos'}{info.expires ? ' · until ' + when(info.expires) : ''}</p>

@@ -184,6 +184,8 @@ struct Scope {
     caption: &'static str,
     title: String,
     cover: Option<String>,
+    /// The cover's focal point, `x,y` in 0–1.
+    focus: Option<String>,
 }
 
 fn scope(app: &App, o: &Opened) -> ApiResult<Scope> {
@@ -237,7 +239,7 @@ fn scope(app: &App, o: &Opened) -> ApiResult<Scope> {
                 wh.extend(f.wh);
                 args.extend(f.args);
             }
-            (c.name.clone(), c.cover.clone())
+            (c.name.clone(), (c.cover.clone(), c.cover_focus.clone()))
         }
         Target::Folder(row) => {
             args.extend(libs.iter().cloned().map(Value::Text));
@@ -249,9 +251,10 @@ fn scope(app: &App, o: &Opened) -> ApiResult<Scope> {
                 args.push((pre.len() as i64).into());
                 args.push(pre.into());
             }
-            (row.name.clone(), None)
+            (row.name.clone(), (None, None))
         }
     };
+    let (cover, focus) = cover;
     Ok(Scope {
         from,
         wh,
@@ -261,6 +264,7 @@ fn scope(app: &App, o: &Opened) -> ApiResult<Scope> {
         caption,
         title: o.share.title.clone().unwrap_or(title),
         cover,
+        focus,
     })
 }
 
@@ -415,7 +419,14 @@ fn cover(app: &App, o: &Opened, sc: &Scope) -> ApiResult<Option<J>> {
             EntryRow::from_row,
         ))?)
     })?;
-    Ok(row.map(|r| item_json(app, o, &r, None)))
+    Ok(row.map(|r| {
+        let mut v = item_json(app, o, &r, None);
+        // The focal point is the album's chosen cover's: it does not apply to a first item standing in for it.
+        if sc.cover.as_deref() == Some(r.id.as_str()) {
+            v["focus"] = json!(sc.focus);
+        }
+        v
+    }))
 }
 
 #[derive(Deserialize, Default)]

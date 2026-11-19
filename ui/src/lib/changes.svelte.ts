@@ -19,6 +19,7 @@ const listeners = new Set<Listener>();
 let ctl: AbortController | null = null;
 let lastId: string | null = null;
 let retry = 1000;
+let failures = 0;
 let coalesce = true;
 // Albums and annotations as they change (another tab, lithmakase, a member): asked for, dropped if refused.
 let topics = true;
@@ -82,14 +83,17 @@ async function run(signal: AbortSignal) {
       if (!res.ok || !res.body) throw new Error('changes: ' + res.status);
       live.connected = true;
       retry = 1000;
+      failures = 0;
       await read(res.body, signal);
     } catch (e) {
       if (signal.aborted) break;
     }
     live.connected = false;
     if (signal.aborted) break;
+    // A restart takes a second or two: try every second for a while, then back off.
     await new Promise((r) => setTimeout(r, retry));
-    retry = Math.min(30000, retry * 2);
+    failures++;
+    retry = failures < 15 ? 1000 : Math.min(30000, retry * 2);
   }
 }
 
