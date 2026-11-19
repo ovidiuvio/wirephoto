@@ -31,7 +31,7 @@ fn allowed(method: &Method, path: &str) -> bool {
 
 pub async fn post_batch(
     State(app): State<Arc<App>>,
-    _caller: Caller,
+    Caller(caller): Caller,
     info: Option<axum::Extension<crate::audit::RequestInfo>>,
     headers: HeaderMap,
     Json(req): Json<BatchRequest>,
@@ -42,6 +42,9 @@ pub async fn post_batch(
         )));
     }
     let router = app.router.get().ok_or_else(ApiError::internal)?.clone();
+    // Every request in the batch is the batch's caller: resolved once, handed over, never re-read from headers
+    // (so a session works, and nothing inside a batch can stand in for credentials).
+    let resolved = super::auth::Resolved(Arc::new(caller));
     let mut responses = Vec::with_capacity(req.requests.len());
     for sub in req.requests {
         let method = Method::from_bytes(sub.method.to_ascii_uppercase().as_bytes())
@@ -54,18 +57,24 @@ pub async fn post_batch(
             });
             continue;
         }
-        let mut b = Request::builder().method(method).uri(&sub.path);
-        // The batch's own credentials and origin apply to every request in it.
-        for h in [header::AUTHORIZATION, header::ORIGIN] {
-            if let Some(v) = headers.get(&h) {
-                b = b.header(h, v.clone());
-            }
+        let mut b = Request::builder()
+            .method(method)
+            .uri(&sub.path)
+            .extension(resolved.clone());
+        // The batch's own origin applies to every request in it (a key bound to an origin is checked against it).
+        if let Some(v) = headers.get(header::ORIGIN) {
+            b = b.header(header::ORIGIN, v.clone());
         }
         for (k, v) in sub.headers.iter().flatten() {
             let Ok(name) = HeaderName::from_bytes(k.as_bytes()) else {
                 continue;
             };
-            if name == header::AUTHORIZATION || name == header::ORIGIN || name == header::HOST {
+            if name == header::AUTHORIZATION
+                || name == header::ORIGIN
+                || name == header::HOST
+                || name == header::COOKIE
+                || name.as_str() == "x-wirephoto"
+            {
                 continue;
             }
             if let Ok(v) = HeaderValue::from_str(v) {

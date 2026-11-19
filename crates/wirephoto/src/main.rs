@@ -146,6 +146,17 @@ fn open_db(config: &Config) -> anyhow::Result<wirephoto::db::Db> {
     wirephoto::db::Db::open(&config.data.join("index.db"))
 }
 
+/// `state.db` (keys, people), taking over from an older index.db on its first open, as the server would.
+fn open_state(config: &Config) -> anyhow::Result<wirephoto::db::Db> {
+    std::fs::create_dir_all(&config.data)?;
+    wirephoto::state::open(&config.data)
+}
+
+fn open_audit(config: &Config) -> anyhow::Result<wirephoto::db::Db> {
+    std::fs::create_dir_all(&config.data)?;
+    wirephoto::audit::open(&config.data)
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if let Command::Decode = cli.command {
@@ -305,7 +316,8 @@ fn health(config: &Config) -> anyhow::Result<()> {
 }
 
 fn keys(config: Config, command: KeysCommand) -> anyhow::Result<()> {
-    let db = open_db(&config)?;
+    let db = open_state(&config)?;
+    let audit_db = open_audit(&config)?;
     match command {
         KeysCommand::Create {
             name,
@@ -333,7 +345,7 @@ fn keys(config: Config, command: KeysCommand) -> anyhow::Result<()> {
                 .then(|| libraries.iter().map(|l| format!("lib_{l}")).collect());
             let (k, token) = Keys::create(&db, &name, scope, libs, origin)?;
             wirephoto::audit::record_in(
-                &db,
+                &audit_db,
                 wirephoto::audit::Event {
                     client: Some("cli".into()),
                     ..wirephoto::audit::Event::new(
@@ -386,9 +398,10 @@ fn keys(config: Config, command: KeysCommand) -> anyhow::Result<()> {
             }
         }
         KeysCommand::Revoke { name } => {
-            if Keys::revoke(&db, &name)? {
+            let index = open_db(&config).ok();
+            if Keys::revoke(&db, index.as_ref(), &name)? {
                 wirephoto::audit::record_in(
-                    &db,
+                    &audit_db,
                     wirephoto::audit::Event {
                         client: Some("cli".into()),
                         ..wirephoto::audit::Event::new("key-revoke", format!("revoked key {name}"))
@@ -685,7 +698,7 @@ fn audit(
     op: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<()> {
-    let db = open_db(config)?;
+    let db = open_audit(config)?;
     let since = wirephoto::util::now_secs() - parse_age(since)?;
     let rows = wirephoto::audit::list(&db, since, key, op, limit)?;
     for r in &rows {
@@ -723,7 +736,8 @@ fn status(config: &Config, json: bool) -> anyhow::Result<()> {
     let s: wirephoto::indexer::Snapshot = serde_json::from_slice(&raw)?;
     // The status is saved when it changes, not on a clock: whether the server runs is asked of the server.
     let running = health(config).is_ok();
-    let live = wirephoto::status::gather(config, &db, &s, running);
+    let state = open_state(config)?;
+    let live = wirephoto::status::gather(config, &db, &state, &s, running);
     if json {
         println!("{}", wirephoto::status::json(&s, &live));
     } else {

@@ -42,16 +42,22 @@ pub(crate) fn folder_on_disk(
 
 pub(crate) fn writable(
     app: &App,
-    key: &crate::auth::KeyRow,
+    key: &crate::principal::Principal,
     row: &EntryRow,
 ) -> ApiResult<Arc<Library>> {
-    if key.scope != wirephoto_api::Scope::Write {
+    if !key.is_write() {
         return Err(ApiError::forbidden("this key is read-only"));
     }
     let lib = app
         .library(&row.library)
         .ok_or_else(ApiError::not_found)?
         .clone();
+    if !key.may_use(&lib.api_id) {
+        return Err(ApiError::not_found());
+    }
+    if !key.may_write(&lib.api_id) {
+        return Err(ApiError::forbidden("you may only read this library"));
+    }
     if lib.cfg.read_only {
         return Err(ApiError::forbidden("the library is read-only"));
     }
@@ -302,7 +308,7 @@ pub async fn put_content(
 
 async fn save_new(
     app: Arc<App>,
-    key: crate::auth::KeyRow,
+    key: crate::principal::Principal,
     info: Option<crate::audit::RequestInfo>,
     parent: EntryRow,
     name: String,
@@ -334,7 +340,7 @@ async fn save_new(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store_new(
     app: Arc<App>,
-    key: crate::auth::KeyRow,
+    key: crate::principal::Principal,
     info: Option<crate::audit::RequestInfo>,
     parent: EntryRow,
     name: String,
@@ -362,7 +368,7 @@ pub(crate) async fn store_new(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store(
     app: Arc<App>,
-    key: crate::auth::KeyRow,
+    key: crate::principal::Principal,
     info: Option<crate::audit::RequestInfo>,
     parent: EntryRow,
     name: String,
@@ -522,7 +528,7 @@ pub async fn post_entry(
 
 fn create(
     app: &Arc<App>,
-    key: &crate::auth::KeyRow,
+    key: &crate::principal::Principal,
     req: CreateEntry,
 ) -> ApiResult<wirephoto_api::Entry> {
     let parent = app.db.read(|c| Ok(load(c, key, &req.parent)))??;
@@ -719,7 +725,7 @@ pub async fn patch_entry(
 
 fn rename(
     app: &App,
-    key: &crate::auth::KeyRow,
+    key: &crate::principal::Principal,
     lib: &Library,
     row: &EntryRow,
     name: Option<&str>,

@@ -22,7 +22,11 @@ use crate::util;
 
 pub const MAX_PREVIEWS: usize = 500;
 
-async fn load_file(app: &Arc<App>, key: crate::auth::KeyRow, id: String) -> ApiResult<EntryRow> {
+async fn load_file(
+    app: &Arc<App>,
+    key: crate::principal::Principal,
+    id: String,
+) -> ApiResult<EntryRow> {
     let a = app.clone();
     let row =
         tokio::task::spawn_blocking(move || a.db.read(|c| Ok(load(c, &key, &id)))).await???;

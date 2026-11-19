@@ -122,6 +122,7 @@ fn dir_size(p: &Path) -> u64 {
 pub fn gather(
     config: &crate::config::Config,
     db: &crate::db::Db,
+    state: &crate::db::Db,
     s: &Snapshot,
     running: bool,
 ) -> Live {
@@ -130,7 +131,7 @@ pub fn gather(
     } else {
         None
     };
-    let keys = crate::auth::Keys::list(db)
+    let keys = crate::auth::Keys::list(state)
         .unwrap_or_default()
         .into_iter()
         .map(|k| KeyLine {

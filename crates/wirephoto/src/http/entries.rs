@@ -13,8 +13,8 @@ use wirephoto_api::{Counts, Entry, Kind, Media, Page, Urls};
 use super::auth::Caller;
 use super::error::{ApiError, ApiResult};
 use crate::app::App;
-use crate::auth::KeyRow;
 use crate::db::{self, ENTRY_COLS, ENTRY_FROM, EntryRow};
+use crate::principal::Principal;
 use crate::{kind, util};
 
 pub const PAGE_DEFAULT: u32 = 200;
@@ -25,7 +25,7 @@ pub fn to_api(
     app: &App,
     c: &rusqlite::Connection,
     row: &EntryRow,
-    key: &KeyRow,
+    key: &Principal,
 ) -> rusqlite::Result<Entry> {
     let is_file = row.kind != Kind::Folder;
     let media = if matches!(row.kind, Kind::Image | Kind::Raw | Kind::Video)
@@ -43,7 +43,7 @@ pub fn to_api(
         None
     };
     let urls = is_file.then(|| {
-        let sig = app.keys.sign(&key.id, &row.id);
+        let sig = key.sign(&app.keys, &row.id);
         Urls {
             content: Some(format!("/v1/entries/{}/content?sig={sig}", row.id)),
             preview: row.previewable.then(|| {
@@ -92,7 +92,7 @@ pub fn entry_response(e: Entry) -> Response {
 }
 
 /// The entry, if it exists and the key may see its library.
-pub fn load(c: &rusqlite::Connection, key: &KeyRow, id: &str) -> ApiResult<EntryRow> {
+pub fn load(c: &rusqlite::Connection, key: &Principal, id: &str) -> ApiResult<EntryRow> {
     let row = db::entry_by_id(c, id)?.ok_or_else(ApiError::not_found)?;
     if !key.may_use(&row.library) {
         return Err(ApiError::not_found());
@@ -156,7 +156,7 @@ pub async fn list_entries(
     Ok(Json(page))
 }
 
-fn list(app: &Arc<App>, key: &KeyRow, q: ListQuery) -> ApiResult<Page<Entry>> {
+fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>> {
     let limit = q.limit.unwrap_or(PAGE_DEFAULT);
     if !(1..=PAGE_MAX).contains(&limit) {
         return Err(ApiError::invalid(format!("limit is 1 to {PAGE_MAX}")));

@@ -16,6 +16,41 @@ pub struct ServerInfo {
     pub uploads: UploadsInfo,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyInfo>,
+    /// What this server offers beyond the core API (docs/proposal.md, 6.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Features>,
+    /// The signed-in person, or the key's owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<UserInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Features {
+    pub accounts: bool,
+    pub admin: bool,
+    pub ui: bool,
+    pub collections: bool,
+    pub annotations: bool,
+    pub shares: bool,
+    pub timeline: bool,
+    pub search: bool,
+    /// Whether this key sees albums as folders.
+    pub album_folders: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserInfo {
+    pub id: String,
+    pub name: String,
+    pub display: String,
+    /// owner | admin | member
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +80,11 @@ pub struct UploadsInfo {
 #[serde(rename_all = "camelCase")]
 pub struct KeyInfo {
     pub name: String,
+    /// Exactly "read" or "write": lith and lithmakase compare it to decide whether to offer writing.
     pub scope: Scope,
+    /// Grants beyond `scope` (annotate, share, upload, admin:read, admin).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
     /// Omitted when the key may use every library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub libraries: Option<Vec<String>>,
@@ -75,6 +114,40 @@ pub struct Library {
     /// listed as last indexed, and what needs the disk answers `503 storage-unavailable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline: Option<String>,
+    /// Who owns the library (docs/proposal.md, 6.12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
+    /// everyone | people | private
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
+    /// What the caller may do: read | write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    /// A person's personal library.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub personal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Owner {
+    pub id: String,
+    pub name: String,
+}
+
+/// Storage used, and the quota when there is one (docs/proposal.md, 6.14).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub bytes: u64,
+    #[serde(default)]
+    pub trash_bytes: u64,
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -16,8 +16,8 @@ use super::auth::Caller;
 use super::entries::to_api;
 use super::error::{ApiError, ApiResult};
 use crate::app::App;
-use crate::auth::KeyRow;
 use crate::db;
+use crate::principal::Principal;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +30,7 @@ pub struct ChangesQuery {
 /// Changes after `since`, each with the entry as it is now (or its ID, library and parent once deleted).
 fn read_changes(
     app: &App,
-    key: &KeyRow,
+    key: &Principal,
     since: i64,
     library: Option<&str>,
     limit: u32,

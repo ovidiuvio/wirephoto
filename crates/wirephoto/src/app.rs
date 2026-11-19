@@ -149,7 +149,18 @@ impl IndexStatus {
 
 pub struct App {
     pub config: Config,
+    /// `index.db`: a cache of the disk; deleting it costs a rescan.
     pub db: Arc<Db>,
+    /// `state.db`: people, keys, settings, who sees each library; data that cannot be rebuilt.
+    pub state: Arc<Db>,
+    /// `audit.db`: the audit trail.
+    pub audit: Arc<Db>,
+    /// Every library's owner and visibility, from `state.db` (reloaded when they change).
+    pub lib_meta: RwLock<std::collections::HashMap<String, crate::principal::LibMeta>>,
+    /// Failed sign-ins per address.
+    pub throttle: crate::accounts::Throttle,
+    /// `/v1/admin/status`, gathered at most every 2 s however many people are watching.
+    pub status_cache: parking_lot::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
     pub libraries: Vec<Arc<Library>>,
     pub previews: Arc<Previews>,
     pub keys: Keys,
@@ -209,6 +220,46 @@ impl App {
 impl App {
     pub fn library(&self, api_id: &str) -> Option<&Arc<Library>> {
         self.libraries.iter().find(|l| l.api_id == api_id)
+    }
+
+    /// The server's owner, once there is one.
+    pub fn owner_id(&self) -> Option<String> {
+        crate::accounts::owner(&self.state)
+            .ok()
+            .flatten()
+            .map(|u| u.id)
+    }
+
+    /// The API IDs of every library served.
+    pub fn library_ids(&self) -> Vec<String> {
+        self.libraries.iter().map(|l| l.api_id.clone()).collect()
+    }
+
+    /// Reads every library's owner and visibility again (after they change).
+    pub fn reload_lib_meta(&self) -> anyhow::Result<()> {
+        *self.lib_meta.write() = crate::principal::load_meta(&self.state)?;
+        Ok(())
+    }
+
+    /// Who is calling, and what they may do with each library.
+    pub fn principal(
+        &self,
+        key: Option<crate::auth::KeyRow>,
+        user: Option<crate::accounts::UserRow>,
+    ) -> anyhow::Result<crate::principal::Principal> {
+        let owner = if user.is_none() && key.as_ref().is_some_and(|k| k.owner.is_none()) {
+            crate::accounts::owner(&self.state)?
+        } else {
+            None
+        };
+        let metas = self.lib_meta.read();
+        Ok(crate::principal::Principal::new(
+            &metas,
+            &self.library_ids(),
+            key,
+            user,
+            owner.as_ref(),
+        ))
     }
 
     /// Runs a write transaction, then tells change listeners and background work about it.

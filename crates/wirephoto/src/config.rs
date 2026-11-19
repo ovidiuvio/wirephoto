@@ -28,6 +28,83 @@ pub struct Config {
     pub log: LogConfig,
     #[serde(default)]
     pub background: BackgroundConfig,
+    #[serde(default)]
+    pub http: HttpConfig,
+    #[serde(default)]
+    pub ui: UiConfig,
+    #[serde(default)]
+    pub admin: AdminConfig,
+    #[serde(default)]
+    pub users: UsersConfig,
+}
+
+/// How the server is reached (docs/proposal.md, 7.3).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpConfig {
+    /// Reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: behind one, every request
+    /// comes from its address, and the client's real one (for sign-in limits and the audit trail) is in the header.
+    #[serde(default)]
+    pub trusted_proxies: Vec<std::net::IpAddr>,
+    /// Origins the web UI is served at, besides the one a request names in `Host` (a NAS is often reached by a
+    /// LAN address, a Tailscale name and a public name at once). Requests signed in with a session that change
+    /// something must come from one of these.
+    #[serde(default)]
+    pub origins: Vec<String>,
+}
+
+/// The web UI (docs/proposal-ui.md).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiConfig {
+    /// Serve the web UI at `/` and accept sign-ins. Off: the API only, as before.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        UiConfig { enabled: true }
+    }
+}
+
+/// Managing the server over HTTP (`/v1/admin`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Off: `/v1/admin` answers 404, and keys and settings are managed with the command and this file only.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Whether "Empty the trash" is offered to the owner.
+    #[serde(default = "yes")]
+    pub allow_empty_trash: bool,
+    /// `POST /v1/admin/restart` exits so the container's restart policy starts the server again; `false` where
+    /// nothing would (the UI then says to restart by hand).
+    #[serde(default = "yes")]
+    pub restart: bool,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        AdminConfig {
+            enabled: true,
+            allow_empty_trash: true,
+            restart: true,
+        }
+    }
+}
+
+/// People's own libraries and storage (docs/proposal.md, 6.12 and 6.14).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsersConfig {
+    /// Where personal libraries go: `<personal_root>/<name>`, made on a person's first upload. None: no personal
+    /// libraries (uploads go where people are allowed to write).
+    #[serde(default)]
+    pub personal_root: Option<PathBuf>,
+    /// A new person's storage quota, e.g. "1TB"; none: no limit.
+    #[serde(default, deserialize_with = "opt_size")]
+    pub default_quota: Option<u64>,
 }
 
 /// Background work: reading files, making previews, hashing.
@@ -142,7 +219,7 @@ pub struct Tls {
     pub key: PathBuf,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryConfig {
     /// Short name; the library's API ID is `lib_<id>`.
@@ -163,7 +240,7 @@ pub struct LibraryConfig {
     pub ignore: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WatchMode {
     #[default]
@@ -242,6 +319,10 @@ fn de_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         Raw::N(n) => Ok(n),
         Raw::S(s) => parse_size(&s).map_err(serde::de::Error::custom),
     }
+}
+
+fn opt_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    de_size(d).map(Some)
 }
 
 /// "50GB", "512 MB", "1TB", "1048576" -> bytes (binary units).

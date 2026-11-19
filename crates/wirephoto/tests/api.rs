@@ -79,7 +79,7 @@ async fn setup_with(extra: &str) -> T {
         .unwrap();
     wirephoto::indexer::settle(&app).await.unwrap();
     let (_, key) = Keys::create(
-        &app.db,
+        &app.state,
         "lith",
         Scope::Write,
         None,
@@ -213,7 +213,7 @@ async fn auth_and_discovery() {
     assert_eq!(r.status, 200);
 
     // A script key (no origin) is refused from browsers.
-    let (_, script) = Keys::create(&t.app.db, "script", Scope::Read, None, None).unwrap();
+    let (_, script) = Keys::create(&t.app.state, "script", Scope::Read, None, None).unwrap();
     let r = t
         .send(
             Request::get("/v1/libraries")
@@ -449,7 +449,7 @@ async fn content_ranges_and_signed_urls() {
             .status,
         401
     );
-    Keys::revoke(&t.app.db, "lith").unwrap();
+    Keys::revoke(&t.app.state, Some(&t.app.db), "lith").unwrap();
     assert_eq!(
         t.send(Request::get(&content).body(Body::empty()).unwrap())
             .await
@@ -691,7 +691,7 @@ async fn uploads_dedup_and_digests() {
     );
 
     // A read-only key cannot write.
-    let (_, ro) = Keys::create(&t.app.db, "viewer", Scope::Read, None, None).unwrap();
+    let (_, ro) = Keys::create(&t.app.state, "viewer", Scope::Read, None, None).unwrap();
     let r = t
         .send(
             Request::put(format!("/v1/entries/{fid}/children/x.jpg"))
@@ -1594,7 +1594,7 @@ async fn the_audit_trail_records_who_did_what() {
     assert_eq!(r.status, 401);
     // The denied row is written off the request path; give it a moment.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let rows = wirephoto::audit::list(&t.app.db, 0, None, None, 100).unwrap();
+    let rows = wirephoto::audit::list(&t.app.audit, 0, None, None, 100).unwrap();
     let ops: Vec<&str> = rows.iter().map(|r| r.op.as_str()).collect();
     assert_eq!(
         ops,
@@ -2232,7 +2232,7 @@ async fn tus_creation_with_upload_dedup_names_keys_and_expiry() {
         )
         .await;
     let id = tus_id(&r);
-    let (_, viewer) = Keys::create(&t.app.db, "viewer", Scope::Read, None, None).unwrap();
+    let (_, viewer) = Keys::create(&t.app.state, "viewer", Scope::Read, None, None).unwrap();
     let as_viewer = |b: axum::http::request::Builder| {
         let mut b = b;
         b.headers_mut().unwrap().insert(
@@ -2377,11 +2377,13 @@ async fn restarted(t: &T) -> T {
         .path()
         .join(format!("data-{}", wirephoto::util::random_id("")));
     std::fs::create_dir_all(&data).unwrap();
-    let into = data.join("index.db");
-    rusqlite::Connection::open(t._dir.path().join("data/index.db"))
-        .unwrap()
-        .execute("VACUUM INTO ?", [into.to_str().unwrap()])
-        .unwrap();
+    for db in ["index.db", "state.db"] {
+        let into = data.join(db);
+        rusqlite::Connection::open(t._dir.path().join("data").join(db))
+            .unwrap()
+            .execute("VACUUM INTO ?", [into.to_str().unwrap()])
+            .unwrap();
+    }
     let (app, router) = wirephoto::build(config_at(&data, &t.lib)).unwrap();
     let root = app.libraries[0].root_id.read().clone();
     T {
@@ -2495,7 +2497,7 @@ async fn a_library_missing_at_start_is_offline_until_it_appears() {
         .unwrap()
         .unwrap();
     assert!(l.offline().unwrap().contains("cannot open"));
-    let (_, key) = Keys::create(&app.db, "lith", Scope::Write, None, None).unwrap();
+    let (_, key) = Keys::create(&app.state, "lith", Scope::Write, None, None).unwrap();
     let t = T {
         _dir: dir,
         lib: lib.clone(),

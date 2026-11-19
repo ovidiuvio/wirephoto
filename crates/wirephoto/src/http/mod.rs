@@ -1,11 +1,14 @@
 //! The HTTP API (docs/api.md).
 
+pub mod account;
+pub mod admin;
 pub mod auth;
 pub mod batch;
 pub mod bytes;
 pub mod changes;
 pub mod entries;
 pub mod error;
+pub mod ui;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +27,7 @@ use crate::preview;
 use auth::{Caller, MaybeCaller};
 use error::ApiResult;
 
-async fn server_info(MaybeCaller(key): MaybeCaller) -> Json<ServerInfo> {
+async fn server_info(State(app): State<Arc<App>>, MaybeCaller(p): MaybeCaller) -> Json<ServerInfo> {
     Json(ServerInfo {
         name: "wirephoto".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -39,15 +42,39 @@ async fn server_info(MaybeCaller(key): MaybeCaller) -> Json<ServerInfo> {
         uploads: wirephoto_api::UploadsInfo {
             tus: "/v1/tus".into(),
         },
-        key: key.map(|k| KeyInfo {
-            name: k.name,
+        key: p.as_ref().and_then(|p| p.key.as_ref()).map(|k| KeyInfo {
+            name: k.name.clone(),
             scope: k.scope,
-            libraries: k.libraries,
+            scopes: k.scopes.clone(),
+            libraries: k.libraries.clone(),
         }),
+        features: Some(wirephoto_api::Features {
+            accounts: app.config.ui.enabled,
+            admin: app.config.admin.enabled,
+            ui: app.config.ui.enabled,
+            album_folders: p.as_ref().is_some_and(|p| p.album_folders()),
+            ..Default::default()
+        }),
+        user: p
+            .as_ref()
+            .and_then(|p| p.user.as_ref())
+            .map(account::user_info),
     })
 }
 
-fn library_json(lib: &crate::app::Library) -> Library {
+/// A library as `who` sees it: with its owner, visibility and what `who` may do (docs/proposal.md, 6.12).
+pub fn library_json(
+    app: &App,
+    lib: &crate::app::Library,
+    who: Option<&crate::principal::Principal>,
+    metas: &std::collections::HashMap<String, crate::principal::LibMeta>,
+    names: &std::collections::HashMap<String, String>,
+) -> Library {
+    let meta = metas.get(&lib.api_id);
+    // No owner recorded: a library of the server's owner.
+    let owner = meta
+        .and_then(|m| m.owner.clone())
+        .or_else(|| app.owner_id());
     Library {
         id: lib.api_id.clone(),
         name: lib.cfg.name.clone(),
@@ -61,29 +88,56 @@ fn library_json(lib: &crate::app::Library) -> Library {
             Watch::Polling
         },
         offline: lib.offline(),
+        owner: owner.map(|id| wirephoto_api::Owner {
+            name: names.get(&id).cloned().unwrap_or_default(),
+            id,
+        }),
+        visibility: meta.map(|m| m.visibility.as_str().to_string()),
+        access: who
+            .and_then(|w| w.access(&lib.api_id))
+            .map(|a| a.as_str().to_string()),
+        personal: meta.is_some_and(|m| m.personal),
+        usage: None,
     }
 }
 
-async fn libraries(State(app): State<Arc<App>>, Caller(key): Caller) -> Json<Vec<Library>> {
+fn names(app: &App) -> std::collections::HashMap<String, String> {
+    crate::accounts::list(&app.state)
+        .map(|l| l.into_iter().map(|u| (u.id, u.display)).collect())
+        .unwrap_or_default()
+}
+
+async fn libraries(State(app): State<Arc<App>>, Caller(p): Caller) -> Json<Vec<Library>> {
+    let a = app.clone();
+    let names = tokio::task::spawn_blocking(move || names(&a))
+        .await
+        .unwrap_or_default();
+    let metas = app.lib_meta.read().clone();
     Json(
         app.libraries
             .iter()
-            .filter(|l| key.may_use(&l.api_id))
-            .map(|l| library_json(l))
+            .filter(|l| p.may_use(&l.api_id))
+            .map(|l| library_json(&app, l, Some(&p), &metas, &names))
             .collect(),
     )
 }
 
 async fn library(
     State(app): State<Arc<App>>,
-    Caller(key): Caller,
+    Caller(p): Caller,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> ApiResult<Json<Library>> {
     let lib = app
         .library(&id)
-        .filter(|l| key.may_use(&l.api_id))
-        .ok_or_else(error::ApiError::not_found)?;
-    Ok(Json(library_json(lib)))
+        .filter(|l| p.may_use(&l.api_id))
+        .ok_or_else(error::ApiError::not_found)?
+        .clone();
+    let a = app.clone();
+    let names = tokio::task::spawn_blocking(move || names(&a))
+        .await
+        .unwrap_or_default();
+    let metas = app.lib_meta.read().clone();
+    Ok(Json(library_json(&app, &lib, Some(&p), &metas, &names)))
 }
 
 async fn healthz() -> &'static str {
@@ -102,7 +156,7 @@ async fn origin_allowed(app: Arc<App>, origin: HeaderValue) -> bool {
         }
     }
     let a = app.clone();
-    let fresh = tokio::task::spawn_blocking(move || Keys::origins(&a.db))
+    let fresh = tokio::task::spawn_blocking(move || Keys::origins(&a.state))
         .await
         .ok()
         .and_then(|r| r.ok())
@@ -182,12 +236,14 @@ async fn access_log(
     next: middleware::Next,
 ) -> axum::response::Response {
     let started = Instant::now();
-    let client = req
+    let peer = req
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip());
+    let (client, via_proxy) = client_ip(&app.config.http.trusted_proxies, peer, req.headers());
     let info = crate::audit::RequestInfo {
         client,
+        via_proxy,
         ..Default::default()
     };
     req.extensions_mut().insert(info.clone());
@@ -200,7 +256,12 @@ async fn access_log(
         .and_then(|v| v.parse::<u64>().ok());
     // Requests come first: background work slows down while the API is in use. Health checks and the live
     // changes stream (an app keeps it open) do not count.
-    let counts = !(path == "/healthz" || path.starts_with("/v1/changes"));
+    // Reading the server's status (an open Overview, a Prometheus scrape) does not count either: watching
+    // must not hold back what is watched.
+    let counts = !(path == "/healthz"
+        || path.starts_with("/v1/changes")
+        || path.starts_with("/v1/admin/status")
+        || path.starts_with("/v1/admin/metrics"));
     if counts {
         app.api_active();
     }
@@ -229,7 +290,7 @@ async fn access_log(
         tracing::info!(
             target: "wirephoto::access",
             "{method} {path} {status} {ms} ms {size} key={} client={}",
-            info.key_name().unwrap_or("-"),
+            info.who().unwrap_or("-"),
             client.map(|c| c.to_string()).unwrap_or_else(|| "-".into())
         );
     }
@@ -247,6 +308,32 @@ async fn access_log(
         });
     }
     res
+}
+
+/// The client's address: the connection's, or, when the connection comes from a trusted proxy, the last address in
+/// `X-Forwarded-For` that is not one of the proxies (docs/proposal.md, 7.3). Also whether a proxy was involved.
+pub fn client_ip(
+    trusted: &[std::net::IpAddr],
+    peer: Option<std::net::IpAddr>,
+    headers: &axum::http::HeaderMap,
+) -> (Option<std::net::IpAddr>, bool) {
+    let Some(p) = peer else { return (None, false) };
+    if !trusted.contains(&p) {
+        return (Some(p), false);
+    }
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|a| a.trim().parse::<std::net::IpAddr>().ok())
+        .collect::<Vec<_>>();
+    let real = forwarded
+        .iter()
+        .rev()
+        .find(|a| !trusted.contains(a))
+        .copied();
+    (real.or(Some(p)), true)
 }
 
 /// The request's path and query, with any `sig` replaced: a signature in a log is a key to that file.
@@ -290,11 +377,25 @@ async fn cross_origin_headers(
     );
     // Lets a cross-origin isolated page (COEP require-corp) show previews in <img> by their signed URLs; the
     // signature, not the embedding origin, is what guards them.
-    h.insert(
-        HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("cross-origin"),
-    );
+    // The UI's own pages set `same-origin` and keep it.
+    if !h.contains_key("cross-origin-resource-policy") {
+        h.insert(
+            HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("cross-origin"),
+        );
+    }
     r
+}
+
+/// What is not a route: the API's `404`, or, for everything else, the web UI.
+async fn fallback(State(app): State<Arc<App>>, uri: axum::http::Uri) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let p = uri.path();
+    let api = p == "/v1" || p.starts_with("/v1/") || p.starts_with("/auth/") || p == "/healthz";
+    if api || !app.config.ui.enabled {
+        return error::ApiError::not_found().into_response();
+    }
+    ui::serve(uri).await
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -341,7 +442,28 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/v1/batch", post(batch::post_batch))
         .route("/v1/changes", get(changes::get_changes))
-        .fallback(|| async { error::ApiError::not_found() })
+        // Signing in (the web UI) and each person's own keys.
+        .route("/auth/state", get(account::state))
+        .route("/auth/setup", post(account::setup))
+        .route("/auth/login", post(account::login))
+        .route("/auth/logout", post(account::logout))
+        .route("/auth/me", get(account::me))
+        .route("/v1/keys", get(admin::my_keys).post(admin::my_create_key))
+        .route("/v1/keys/{id}", axum::routing::delete(admin::my_revoke_key))
+        // Managing the server (docs/proposal.md, 6.10).
+        .route("/v1/admin/status", get(admin::status))
+        .route(
+            "/v1/admin/keys",
+            get(admin::admin_keys).post(admin::admin_create_key),
+        )
+        .route(
+            "/v1/admin/keys/{id}",
+            axum::routing::delete(admin::admin_revoke_key),
+        )
+        .route("/v1/admin/audit", get(admin::audit_trail))
+        .route("/v1/admin/libraries", get(admin::admin_libraries))
+        .route("/v1/admin/users", get(admin::admin_users))
+        .fallback(fallback)
         .with_state(app.clone());
     let _ = app.router.set(api.clone());
     api.layer(middleware::from_fn(cross_origin_headers))

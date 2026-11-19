@@ -62,6 +62,24 @@ impl ApiError {
     pub fn not_found() -> ApiError {
         Self::new(StatusCode::NOT_FOUND, "not-found", "Not found")
     }
+    /// Too many failed sign-ins from this address: try again after `wait`.
+    pub fn too_many(wait: std::time::Duration) -> ApiError {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too-many-attempts",
+            "Too many attempts; wait a moment",
+        )
+        .detail(format!("try again in {} s", wait.as_secs().max(1)))
+    }
+    /// A write that would take a person or a library over its storage quota (docs/proposal.md, 6.14).
+    pub fn quota(d: impl Into<String>) -> ApiError {
+        Self::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "quota-exceeded",
+            "There is not enough room for that",
+        )
+        .detail(d)
+    }
     pub fn conflict(d: impl Into<String>) -> ApiError {
         Self::new(
             StatusCode::CONFLICT,

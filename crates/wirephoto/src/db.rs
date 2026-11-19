@@ -164,6 +164,19 @@ impl Db {
             }
         }
         writer.execute_batch(TODO_INDEXES)?;
+        Self::with_writer(path, writer)
+    }
+
+    /// Another database file in the data folder (`state.db`, `audit.db`) with its own schema and the same
+    /// connection setup: WAL, one writer, a pool of readers.
+    pub fn open_with(path: &Path, schema: &str) -> anyhow::Result<Db> {
+        let writer = Connection::open(path)?;
+        configure(&writer)?;
+        writer.execute_batch(schema)?;
+        Self::with_writer(path, writer)
+    }
+
+    fn with_writer(path: &Path, writer: Connection) -> anyhow::Result<Db> {
         let manager = SqliteConnectionManager::file(path).with_init(|c| {
             c.busy_timeout(std::time::Duration::from_secs(10))?;
             c.pragma_update(None, "query_only", "ON")
@@ -173,6 +186,21 @@ impl Db {
             writer: Mutex::new(writer),
             readers,
         })
+    }
+
+    /// Adds `column` (a column definition) to `table` when an older file lacks it.
+    pub fn add_column(&self, table: &str, column: &str) -> anyhow::Result<()> {
+        let name = column.split(' ').next().unwrap_or(column);
+        let c = self.writer.lock();
+        let has: bool = c.query_row(
+            &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?"),
+            [name],
+            |r| r.get(0),
+        )?;
+        if !has {
+            c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column}"), [])?;
+        }
+        Ok(())
     }
 
     /// Runs `f` on the writer inside a transaction.

@@ -1,5 +1,6 @@
 //! wirephoto: serves the photos on a machine's own disks to apps over HTTP (docs/design.md).
 
+pub mod accounts;
 pub mod app;
 pub mod audit;
 pub mod auth;
@@ -13,8 +14,10 @@ pub mod kind;
 pub mod media;
 pub mod metrics;
 pub mod preview;
+pub mod principal;
 pub mod problems;
 pub mod resources;
+pub mod state;
 pub mod status;
 pub mod tus;
 pub mod util;
@@ -42,8 +45,11 @@ use config::Config;
 pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
     std::fs::create_dir_all(&config.data)
         .with_context(|| format!("creating {}", config.data.display()))?;
+    // state.db first: on its first open it takes the secret and keys over from an index.db written before.
+    let state = Arc::new(state::open(&config.data)?);
+    let audit_db = Arc::new(audit::open(&config.data)?);
     let db = Arc::new(db::Db::open(&config.data.join("index.db"))?);
-    let keys = auth::Keys::load(&db)?;
+    let keys = auth::Keys::load(&state)?;
     let disk = preview::cache::DiskCache::open(
         &config.data.join("previews.redb"),
         config.cache.max_size,
@@ -170,9 +176,35 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
     let long_ago = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(3600))
         .unwrap_or_else(std::time::Instant::now);
+    let ids: Vec<String> = libraries.iter().map(|l| l.api_id.clone()).collect();
+    principal::ensure_libraries(&state, &ids)?;
+    let lib_meta = principal::load_meta(&state)?;
+    if config.ui.enabled && accounts::owner(&state)?.is_none() {
+        let code = accounts::new_setup_code(&state)?;
+        let base = config.public_url.clone().unwrap_or_else(|| {
+            let scheme = if config.tls.is_some() {
+                "https"
+            } else {
+                "http"
+            };
+            format!(
+                "{scheme}://{}",
+                config.listen.replace("0.0.0.0", "<this server>")
+            )
+        });
+        tracing::warn!(
+            "no owner yet: open {}/setup?code={code} to set the server up (the code changes at every start)",
+            base.trim_end_matches('/')
+        );
+    }
     let app = Arc::new(App {
         config,
         db,
+        state,
+        audit: audit_db,
+        lib_meta: RwLock::new(lib_meta),
+        throttle: Default::default(),
+        status_cache: Default::default(),
         libraries,
         previews: Arc::new(preview::Previews::new(disk, pool, bg_pool, workers, memory)),
         keys,

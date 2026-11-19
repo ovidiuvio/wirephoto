@@ -25,12 +25,12 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use wirephoto_api::Kind;
 
 use crate::app::{App, Library};
-use crate::auth::KeyRow;
 use crate::fsx;
 use crate::http::auth::Caller;
 use crate::http::entries::{load, to_api};
 use crate::http::error::{ApiError, ApiResult};
 use crate::metrics::Metrics;
+use crate::principal::Principal;
 use crate::util;
 use crate::write::{folder_on_disk, store, writable};
 
@@ -91,7 +91,7 @@ fn upload(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Upload>
 }
 
 /// The caller's upload, not expired; anyone else's is not found.
-fn mine(app: &App, key: &KeyRow, id: &str) -> ApiResult<(Upload, Arc<Library>)> {
+fn mine(app: &App, key: &Principal, id: &str) -> ApiResult<(Upload, Arc<Library>)> {
     let u = app
         .db
         .read(|c| Ok(upload(c, id)?))?
@@ -318,7 +318,7 @@ fn outcome_headers(r: &mut Response, entry: &str, name: &str, created: bool) {
 /// a `PUT` into its folder. Its outcome is kept a while ([`OUTCOME_TTL`]).
 async fn finish(
     app: &Arc<App>,
-    key: &KeyRow,
+    key: &Principal,
     info: Option<crate::audit::RequestInfo>,
     u: &Upload,
     lib: &Arc<Library>,
