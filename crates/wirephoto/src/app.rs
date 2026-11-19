@@ -161,6 +161,8 @@ pub struct App {
     pub throttle: crate::accounts::Throttle,
     /// `/v1/admin/status`, gathered at most every 2 s however many people are watching.
     pub status_cache: parking_lot::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
+    /// `/v1/timeline`'s grouped counts, per scope.
+    pub timeline_cache: crate::http::views::TimelineCache,
     pub libraries: Vec<Arc<Library>>,
     pub previews: Arc<Previews>,
     pub keys: Keys,

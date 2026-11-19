@@ -37,6 +37,7 @@ pub fn to_api(
             orientation: row.orientation,
             taken: row.taken.clone(),
             duration: row.duration,
+            color: row.color.clone().filter(|c| !c.is_empty()),
         };
         (m.width.is_some() || m.taken.is_some() || m.duration.is_some()).then_some(m)
     } else {
@@ -120,6 +121,10 @@ pub struct ListQuery {
     parent: Option<String>,
     recursive: Option<bool>,
     library: Option<String>,
+    /// Every library the caller may read (the timeline's "Everything").
+    all: Option<bool>,
+    /// Photos taken on this day, on their own clock (`YYYY-MM-DD`; docs/proposal.md, 6.5).
+    taken_on: Option<String>,
     path: Option<String>,
     kind: Option<String>,
     taken_after: Option<String>,
@@ -164,43 +169,82 @@ fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>>
     let mut wh: Vec<String> = vec!["e.missing = 0".into()];
     let mut args: Vec<Value> = Vec::new();
 
-    // Scope: exactly one of parent / library.
-    match (&q.parent, &q.library) {
-        (Some(pid), None) => {
-            let parent = app.db.read(|c| Ok(load(c, key, pid)))??;
-            if parent.kind != Kind::Folder {
-                return Err(ApiError::invalid("parent is not a folder"));
-            }
-            if q.recursive.unwrap_or(false) {
-                wh.push("e.library = ?".into());
-                args.push(Value::Text(parent.library.clone()));
-                if parent.path.is_empty() {
-                    wh.push("e.path != ''".into());
-                } else {
-                    wh.push("substr(e.path, 1, ?) = ?".into());
-                    let prefix = format!("{}/", parent.path);
-                    args.push(Value::Integer(prefix.len() as i64));
-                    args.push(Value::Text(prefix));
-                }
-            } else {
-                wh.push("e.parent = ?".into());
-                args.push(Value::Integer(parent.rowid));
-            }
+    // Scope: exactly one of parent / library / all.
+    if q.all.unwrap_or(false) {
+        if q.parent.is_some() || q.library.is_some() {
+            return Err(ApiError::invalid(
+                "give exactly one of parent, library or all",
+            ));
         }
-        (None, Some(lib)) => {
-            if app.library(lib).is_none() || !key.may_use(lib) {
-                return Err(ApiError::not_found());
+        let libs: Vec<String> = app
+            .libraries
+            .iter()
+            .filter(|l| key.may_use(&l.api_id))
+            .map(|l| l.api_id.clone())
+            .collect();
+        if libs.is_empty() {
+            return Ok(Page {
+                items: vec![],
+                next: None,
+            });
+        }
+        wh.push(format!(
+            "e.library IN ({})",
+            vec!["?"; libs.len()].join(",")
+        ));
+        args.extend(libs.into_iter().map(Value::Text));
+    } else {
+        match (&q.parent, &q.library) {
+            (Some(pid), None) => {
+                let parent = app.db.read(|c| Ok(load(c, key, pid)))??;
+                if parent.kind != Kind::Folder {
+                    return Err(ApiError::invalid("parent is not a folder"));
+                }
+                if q.recursive.unwrap_or(false) {
+                    wh.push("e.library = ?".into());
+                    args.push(Value::Text(parent.library.clone()));
+                    if parent.path.is_empty() {
+                        wh.push("e.path != ''".into());
+                    } else {
+                        wh.push("substr(e.path, 1, ?) = ?".into());
+                        let prefix = format!("{}/", parent.path);
+                        args.push(Value::Integer(prefix.len() as i64));
+                        args.push(Value::Text(prefix));
+                    }
+                } else {
+                    wh.push("e.parent = ?".into());
+                    args.push(Value::Integer(parent.rowid));
+                }
             }
-            wh.push("e.library = ?".into());
-            args.push(Value::Text(lib.clone()));
-            if let Some(p) = &q.path {
-                wh.push("e.path = ?".into());
-                args.push(Value::Text(
-                    p.trim_start_matches('/').trim_end_matches('/').to_string(),
+            (None, Some(lib)) => {
+                if app.library(lib).is_none() || !key.may_use(lib) {
+                    return Err(ApiError::not_found());
+                }
+                wh.push("e.library = ?".into());
+                args.push(Value::Text(lib.clone()));
+                if let Some(p) = &q.path {
+                    wh.push("e.path = ?".into());
+                    args.push(Value::Text(
+                        p.trim_start_matches('/').trim_end_matches('/').to_string(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(ApiError::invalid(
+                    "give exactly one of parent, library or all",
                 ));
             }
         }
-        _ => return Err(ApiError::invalid("give exactly one of parent or library")),
+    }
+    if let Some(day) = &q.taken_on {
+        let ok = day.len() == 10 && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok();
+        if !ok {
+            return Err(ApiError::invalid(format!(
+                "takenOn is a day, like 2026-10-12, not {day:?}"
+            )));
+        }
+        wh.push("e.taken_date = ?".into());
+        args.push(Value::Text(day.clone()));
     }
     if q.path.is_some() && q.library.is_none() {
         return Err(ApiError::invalid("path needs library"));
@@ -283,7 +327,10 @@ fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>>
             let mut st = c.prepare(&sql)?;
             let mut rows: Vec<(EntryRow, Value)> = st
                 .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-                    Ok((EntryRow::from_row(r)?, r.get::<_, Value>(27)?))
+                    Ok((
+                        EntryRow::from_row(r)?,
+                        r.get::<_, Value>(db::ENTRY_COL_COUNT)?,
+                    ))
                 })?
                 .collect::<Result<_, _>>()?;
             if lookup {

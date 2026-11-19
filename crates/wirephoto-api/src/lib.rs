@@ -224,6 +224,9 @@ pub struct Media {
     pub taken: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
+    /// The photo's average colour, `#rrggbb`: a placeholder until its preview arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod app;
 pub mod audit;
 pub mod auth;
+pub mod collections;
 pub mod config;
 pub mod db;
 pub mod decode;
@@ -13,6 +14,7 @@ pub mod indexer;
 pub mod kind;
 pub mod media;
 pub mod metrics;
+pub mod people;
 pub mod preview;
 pub mod principal;
 pub mod problems;
@@ -205,6 +207,7 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
         lib_meta: RwLock::new(lib_meta),
         throttle: Default::default(),
         status_cache: Default::default(),
+        timeline_cache: Default::default(),
         libraries,
         previews: Arc::new(preview::Previews::new(disk, pool, bg_pool, workers, memory)),
         keys,

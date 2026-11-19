@@ -134,6 +134,9 @@ fn configure(c: &Connection) -> rusqlite::Result<()> {
 /// The preview queue (indexer::preview_pass), in the inode order it is worked in: only the entries still to do,
 /// so looking at an empty queue reads nothing instead of the whole table. (The hash queue has `entries_sha`.)
 const TODO_INDEXES: &str = r#"
+-- The timeline: photos and videos by library and day (docs/proposal.md, 6.5).
+CREATE INDEX IF NOT EXISTS entries_day ON entries(library, taken_date, kind)
+    WHERE trashed_at IS NULL AND missing = 0;
 CREATE INDEX IF NOT EXISTS entries_preview_todo ON entries(dev, ino)
     WHERE previewable = 1 AND preview_done = 0 AND trashed_at IS NULL AND missing = 0;
 "#;
@@ -144,6 +147,14 @@ const ADDED_COLUMNS: &[(&str, &str)] = &[
     // Bumped when a file's previews are made again for the same bytes: part of their URLs (`v`), which
     // browsers cache for good.
     ("entries", "preview_gen INTEGER NOT NULL DEFAULT 0"),
+    // The photo's average colour, `#rrggbb` ("" when it could not be read): cells are painted in it first.
+    ("entries", "color TEXT"),
+    // The day the photo was taken on its own clock (the date in its capture time, whatever its offset): the
+    // timeline groups by it (docs/proposal.md, 6.5). Computed, so every path that sets `taken` sets it.
+    (
+        "entries",
+        "taken_date TEXT GENERATED ALWAYS AS (substr(taken, 1, 10)) VIRTUAL",
+    ),
 ];
 
 impl Db {
@@ -155,7 +166,7 @@ impl Db {
         for (table, column) in ADDED_COLUMNS {
             let name = column.split(' ').next().unwrap_or(column);
             let has: bool = writer.query_row(
-                &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?"),
+                &format!("SELECT COUNT(*) > 0 FROM pragma_table_xinfo('{table}') WHERE name = ?"),
                 [name],
                 |r| r.get(0),
             )?;
@@ -193,7 +204,7 @@ impl Db {
         let name = column.split(' ').next().unwrap_or(column);
         let c = self.writer.lock();
         let has: bool = c.query_row(
-            &format!("SELECT COUNT(*) > 0 FROM pragma_table_info('{table}') WHERE name = ?"),
+            &format!("SELECT COUNT(*) > 0 FROM pragma_table_xinfo('{table}') WHERE name = ?"),
             [name],
             |r| r.get(0),
         )?;
@@ -277,11 +288,16 @@ pub struct EntryRow {
     pub orig_parent: Option<i64>,
     pub orig_name: Option<String>,
     pub preview_gen: i64,
+    /// `#rrggbb`; `None` until read, `Some("")` when it could not be.
+    pub color: Option<String>,
 }
 
 pub const ENTRY_COLS: &str = "e.rowid, e.id, e.library, e.parent, p.id, e.name, e.path, e.kind, e.mime, e.size, \
     e.mtime_ns, e.dev, e.ino, e.sha256, e.width, e.height, e.orientation, e.taken, e.sort_taken, e.duration, \
-    e.media_state, e.previewable, e.trashed_at, e.trash_root, e.orig_parent, e.orig_name, e.preview_gen";
+    e.media_state, e.previewable, e.trashed_at, e.trash_root, e.orig_parent, e.orig_name, e.preview_gen, e.color";
+
+/// How many columns [`ENTRY_COLS`] has: a query that selects more after them reads those from here on.
+pub const ENTRY_COL_COUNT: usize = 28;
 
 pub const ENTRY_FROM: &str = "entries e LEFT JOIN entries p ON p.rowid = e.parent";
 
@@ -315,6 +331,7 @@ impl EntryRow {
             orig_parent: r.get(24)?,
             orig_name: r.get(25)?,
             preview_gen: r.get(26)?,
+            color: r.get(27)?,
         })
     }
 

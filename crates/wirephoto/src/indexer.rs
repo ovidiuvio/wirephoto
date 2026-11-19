@@ -1347,6 +1347,7 @@ pub async fn background(app: Arc<App>) {
     tokio::spawn(redo_rotated_heic(app.clone()));
     tokio::spawn(facts_loop(app.clone()));
     tokio::spawn(hash_loop(app.clone()));
+    tokio::spawn(color_loop(app.clone()));
     let mut changes = app.seq.subscribe();
     // The index write the progress was last counted after: counting reads the whole library, so it waits for a
     // write that may have changed it.
@@ -1532,6 +1533,90 @@ async fn facts_loop(app: Arc<App>) {
             }
         }
     }
+}
+
+/// Fills in each photo's average colour (`media.color`, docs/proposal.md 6.13) from its cached 640 px preview: no
+/// original is read again, and a library indexed before colours existed gets them as it goes. The grid paints
+/// each cell in its photo's colour before the preview arrives.
+async fn color_loop(app: Arc<App>) {
+    let mut changes = app.seq.subscribe();
+    loop {
+        if paused(&app) {
+            tokio::time::sleep(PAUSE_CHECK).await;
+            continue;
+        }
+        app.yield_to_requests().await;
+        let n = match color_pass(&app).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!("colour pass: {e:#}");
+                0
+            }
+        };
+        if n == 0 {
+            tokio::select! {
+                _ = changes.changed() => {}
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+            }
+        }
+    }
+}
+
+async fn color_pass(app: &Arc<App>) -> anyhow::Result<usize> {
+    let rows: Vec<EntryRow> = app.db.read(|c| {
+        let mut st = c.prepare(&format!(
+            "SELECT {} FROM {} WHERE e.previewable = 1 AND e.preview_done = 1 AND e.color IS NULL
+             AND e.trashed_at IS NULL AND e.missing = 0{} LIMIT 64",
+            db::ENTRY_COLS,
+            db::ENTRY_FROM,
+            online_only(app)
+        ))?;
+        let rows = st
+            .query_map([], EntryRow::from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut found = Vec::with_capacity(rows.len());
+    for row in &rows {
+        // Not cached (evicted, or made elsewhere): "" marks it done without a colour, so it is not asked again.
+        let color = match app.previews.get_cached(row, preview::CACHED_SIZE).await {
+            Some(jpeg) => tokio::task::spawn_blocking(move || average_color(&jpeg))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        found.push((row.rowid, color));
+    }
+    // Not app.write: colours are not changes apps follow, and a write per batch would wake every loop.
+    app.db.write(|t| {
+        for (rowid, color) in &found {
+            t.execute(
+                "UPDATE entries SET color = ? WHERE rowid = ?",
+                params![color, rowid],
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(found.len())
+}
+
+/// A JPEG's average colour as `#rrggbb`, from an 8 x 8 reduction.
+pub fn average_color(jpeg: &[u8]) -> Option<String> {
+    let img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?;
+    let small = img.thumbnail_exact(8, 8).to_rgb8();
+    let n = (small.width() * small.height()).max(1) as u64;
+    let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
+    for p in small.pixels() {
+        r += p[0] as u64;
+        g += p[1] as u64;
+        b += p[2] as u64;
+    }
+    Some(format!("#{:02x}{:02x}{:02x}", r / n, g / n, b / n))
 }
 
 /// Hashes files beside the other loops: whole-file reads, so it waits while the API is in use (they compete
@@ -2296,7 +2381,8 @@ pub async fn settle(app: &Arc<App>) -> anyhow::Result<()> {
         let previews = preview_pass(app).await?;
         let a = app.clone();
         let hashes = tokio::task::spawn_blocking(move || hash_pass(&a)).await??;
-        if facts + previews + hashes == 0 {
+        let colors = color_pass(app).await?;
+        if facts + previews + hashes + colors == 0 {
             return Ok(());
         }
     }

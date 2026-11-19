@@ -9,6 +9,7 @@ pub mod changes;
 pub mod entries;
 pub mod error;
 pub mod ui;
+pub mod views;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -440,6 +441,8 @@ pub fn router(app: Arc<App>) -> Router {
                 )
                 .route_layer(middleware::from_fn(crate::tus::resumable)),
         )
+        .route("/v1/timeline", get(views::timeline))
+        .route("/v1/uploads/target", post(views::upload_target))
         .route("/v1/batch", post(batch::post_batch))
         .route("/v1/changes", get(changes::get_changes))
         // Signing in (the web UI) and each person's own keys.

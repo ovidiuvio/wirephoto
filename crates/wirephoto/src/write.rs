@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -524,6 +524,49 @@ pub async fn post_entry(
     r.headers_mut()
         .insert(header::LOCATION, location.parse().unwrap());
     Ok(r)
+}
+
+/// The folder at `names` below `parent`, made where missing (an upload target such as `Uploads/2026-11-19`).
+pub(crate) fn ensure_folders(
+    app: &Arc<App>,
+    key: &crate::principal::Principal,
+    parent: &EntryRow,
+    names: &[&str],
+) -> ApiResult<EntryRow> {
+    let mut at = parent.clone();
+    for name in names {
+        let found: Option<EntryRow> = app.db.read(|c| {
+            Ok(c.query_row(
+                &format!(
+                    "SELECT {} FROM {} WHERE e.parent = ? AND e.name = ? AND e.kind = ? AND e.trashed_at IS NULL AND e.missing = 0",
+                    db::ENTRY_COLS,
+                    db::ENTRY_FROM
+                ),
+                params![at.rowid, name, crate::kind::to_i64(Kind::Folder)],
+                EntryRow::from_row,
+            )
+            .optional()?)
+        })?;
+        at = match found {
+            Some(f) => f,
+            None => {
+                let made = create(
+                    app,
+                    key,
+                    CreateEntry {
+                        parent: at.id.clone(),
+                        name: Some(name.to_string()),
+                        kind: Some(Kind::Folder),
+                        copy_of: None,
+                    },
+                )?;
+                app.db
+                    .read(|c| Ok(db::entry_by_id(c, &made.id)?))?
+                    .ok_or_else(ApiError::internal)?
+            }
+        };
+    }
+    Ok(at)
 }
 
 fn create(

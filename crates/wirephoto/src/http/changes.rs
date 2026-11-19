@@ -25,6 +25,10 @@ pub struct ChangesQuery {
     since: Option<i64>,
     library: Option<String>,
     limit: Option<u32>,
+    /// Live only: send created and deleted entries one by one, and gather updates (most of them indexing filling
+    /// in facts and hashes) into one `filled` event per batch, naming the folders they are in (docs/proposal.md,
+    /// 6.8). For a UI, which re-reads what is on screen.
+    coalesce: Option<bool>,
 }
 
 /// Changes after `since`, each with the entry as it is now (or its ID, library and parent once deleted).
@@ -34,6 +38,7 @@ fn read_changes(
     since: i64,
     library: Option<&str>,
     limit: u32,
+    full_updates: bool,
 ) -> anyhow::Result<(Vec<Change>, i64)> {
     app.db.read(|c| {
         let mut st = c.prepare(
@@ -52,7 +57,12 @@ fn read_changes(
                 continue;
             }
             let kind = db::change_type(ty);
-            let current = if kind == ChangeType::Deleted { None } else { db::entry_by_id(c, &entry)? };
+            let wanted = match kind {
+                ChangeType::Deleted => false,
+                ChangeType::Updated => full_updates,
+                ChangeType::Created => true,
+            };
+            let current = if wanted { db::entry_by_id(c, &entry)? } else { None };
             let entry = match current {
                 Some(row) => serde_json::to_value(to_api(app, c, &row, key)?)?,
                 None => serde_json::json!({ "id": entry, "library": lib, "parent": parent }),
@@ -119,7 +129,7 @@ pub async fn get_changes(
         let a = app.clone();
         let lib = q.library.clone();
         let (changes, next) = tokio::task::spawn_blocking(move || {
-            read_changes(&a, &key, since, lib.as_deref(), limit)
+            read_changes(&a, &key, since, lib.as_deref(), limit, true)
         })
         .await??;
         return Ok(Json(Changes {
@@ -130,6 +140,7 @@ pub async fn get_changes(
     }
     let mut seq_rx = app.seq.subscribe();
     let library = q.library.clone();
+    let coalesce = q.coalesce.unwrap_or(false);
     // Counted while open (`wirephoto status`): the guard leaves with the stream.
     struct Open(Arc<App>);
     impl Drop for Open {
@@ -149,12 +160,27 @@ pub async fn get_changes(
         let mut since = since;
         loop {
             let (a, k, lib) = (app.clone(), key.clone(), library.clone());
-            let res = tokio::task::spawn_blocking(move || read_changes(&a, &k, since, lib.as_deref(), 500)).await;
+            let res = tokio::task::spawn_blocking(move || read_changes(&a, &k, since, lib.as_deref(), 500, !coalesce)).await;
             let Ok(Ok((changes, next))) = res else { break };
+            let mut filled: std::collections::BTreeSet<String> = Default::default();
+            let mut updates = 0usize;
             for ch in &changes {
+                if coalesce && ch.kind == ChangeType::Updated {
+                    updates += 1;
+                    if let Some(p) = ch.entry.get("parent").and_then(|v| v.as_str()) {
+                        filled.insert(p.to_string());
+                    }
+                    continue;
+                }
                 if let Ok(data) = serde_json::to_string(ch) {
                     yield Ok::<_, Infallible>(Event::default().id(ch.seq.to_string()).event("change").data(data));
                 }
+            }
+            if updates > 0 {
+                let data = serde_json::json!({"type": "filled", "parents": filled, "count": updates, "next": next});
+                yield Ok::<_, Infallible>(Event::default().id(next.to_string()).event("filled").data(data.to_string()));
+                // At most one of these every couple of seconds: a first index makes millions.
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
             since = next;
             if changes.len() < 500 && seq_rx.changed().await.is_err() {
