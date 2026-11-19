@@ -74,14 +74,22 @@ fn check_origin(headers: &HeaderMap, key: &KeyRow) -> Result<(), ApiError> {
     }
 }
 
+/// The host a request was sent to: its `Host` header (HTTP/1.1), or its `:authority` (HTTP/2, which every
+/// browser speaks over HTTPS and which has no `Host` header).
+pub fn request_host(headers: &axum::http::HeaderMap, uri: &axum::http::Uri) -> String {
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| uri.authority().map(|a| a.as_str().to_string()))
+        .unwrap_or_default()
+}
+
 /// A session request from this server's own pages: `Origin` (when sent) is this server or one of
 /// `[http] origins`, and anything that changes state carries `X-Wirephoto`.
 fn check_session_request(app: &App, parts: &Parts) -> Result<(), ApiError> {
-    let host = parts
-        .headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+    let host = request_host(&parts.headers, &parts.uri);
+    let host = host.as_str();
     if let Some(origin) = parts
         .headers
         .get(header::ORIGIN)
@@ -315,5 +323,24 @@ impl FromRequestParts<Arc<App>> for ByteCaller {
         };
         note(parts, &p);
         Ok(ByteCaller(p))
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn the_host_comes_from_the_authority_under_http2() {
+        // HTTP/2 (every browser over HTTPS) has no Host header: the session check must still know the host.
+        let uri: axum::http::Uri = "https://photos.local:8443/v1/keys".parse().unwrap();
+        assert_eq!(
+            request_host(&axum::http::HeaderMap::new(), &uri),
+            "photos.local:8443"
+        );
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(header::HOST, "nas:8443".parse().unwrap());
+        let path: axum::http::Uri = "/v1/keys".parse().unwrap();
+        assert_eq!(request_host(&h, &path), "nas:8443");
     }
 }

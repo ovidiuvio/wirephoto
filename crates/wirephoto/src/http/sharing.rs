@@ -720,14 +720,11 @@ fn escape(s: &str) -> String {
 pub async fn guest_page(
     State(app): State<Arc<App>>,
     Path(token): Path<String>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
 ) -> Response {
     let a = app.clone();
-    let host = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("")
-        .to_string();
+    let host = super::auth::request_host(&headers, &uri);
     let head = tokio::task::spawn_blocking(move || -> ApiResult<String> {
         let o = open(&a, &token)?;
         if o.share.password.is_some() {
