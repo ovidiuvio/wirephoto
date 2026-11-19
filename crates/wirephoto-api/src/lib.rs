@@ -340,7 +340,15 @@ pub struct Change {
     pub seq: u64,
     #[serde(rename = "type")]
     pub kind: ChangeType,
+    /// The entry (changes to entries, the only ones sent unless `topics` asks for more).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub entry: serde_json::Value,
+    /// `collections` or `annotations`, for changes `topics` asked for (docs/proposal.md, 6.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// What changed, for those topics: the collection, or `{entry, ...annotations}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<serde_json::Value>,
 }
 
 /// `GET /v1/changes`

@@ -365,7 +365,7 @@ pub fn create(app: &App, p: &Principal, n: NewShare) -> ApiResult<(Share, Option
         Some(l) => set_link(app, &id, LinkOptions { renew: true, ..l })?,
         None => None,
     };
-    app.changed();
+    note(app, &id);
     Ok((get(app, &id)?.ok_or_else(ApiError::internal)?, token))
 }
 
@@ -489,7 +489,7 @@ pub fn update(
         }
         Some(Some(l)) => set_link(app, id, l)?,
     };
-    app.changed();
+    note(app, id);
     Ok((get(app, id)?.ok_or_else(ApiError::not_found)?, token))
 }
 
@@ -508,8 +508,18 @@ pub fn revoke(app: &App, p: &Principal, id: &str) -> ApiResult<()> {
         )?;
         Ok(())
     })?;
-    app.changed();
+    note(app, id);
     Ok(())
+}
+
+/// A share changed: its collection's members see it come or go (`topics=collections`).
+fn note(app: &App, share: &str) {
+    match get(app, share) {
+        Ok(Some(s)) if s.target.starts_with("col_") => {
+            collections::note(app, wirephoto_api::ChangeType::Updated, &s.target)
+        }
+        _ => app.changed(),
+    }
 }
 
 /// Shares the caller made or may manage (`target`: of one thing).

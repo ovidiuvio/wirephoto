@@ -29,9 +29,15 @@ pub struct ChangesQuery {
     /// in facts and hashes) into one `filled` event per batch, naming the folders they are in (docs/proposal.md,
     /// 6.8). For a UI, which re-reads what is on screen.
     coalesce: Option<bool>,
+    /// `entries` (the default), `collections`, `annotations`, comma-separated: which changes to send. Others are
+    /// gaps in `seq`.
+    topics: Option<String>,
 }
 
 /// Changes after `since`, each with the entry as it is now (or its ID, library and parent once deleted).
+/// A change as stored: seq, type, entry (or collection), library, parent, topic.
+type Row = (i64, i64, String, String, Option<String>, Option<String>);
+
 fn read_changes(
     app: &App,
     key: &Principal,
@@ -39,39 +45,107 @@ fn read_changes(
     library: Option<&str>,
     limit: u32,
     full_updates: bool,
+    topics: &[String],
 ) -> anyhow::Result<(Vec<Change>, i64)> {
-    app.db.read(|c| {
+    let entries = topics.iter().any(|t| t == "entries");
+    let rows: Vec<Row> = app.db.read(|c| {
         let mut st = c.prepare(
-            "SELECT seq, type, entry, library, parent FROM changes WHERE seq > ?1 AND (?2 IS NULL OR library = ?2) ORDER BY seq LIMIT ?3",
+            "SELECT seq, type, entry, library, parent, topic FROM changes WHERE seq > ?1 AND (?2 IS NULL OR library = ?2) ORDER BY seq LIMIT ?3",
         )?;
         let rows = st
             .query_map(rusqlite::params![since, library, limit], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut last = since;
-        let mut out = Vec::with_capacity(rows.len());
-        for (seq, ty, entry, lib, parent) in rows {
-            last = seq;
-            if !key.may_use(&lib) {
-                continue;
+        Ok(rows)
+    })?;
+    let mut last = since;
+    let mut out = Vec::with_capacity(rows.len());
+    for (seq, ty, entry, lib, parent, topic) in rows {
+        last = seq;
+        let kind = db::change_type(ty);
+        match topic.as_deref() {
+            None => {
+                if !entries || !key.may_use(&lib) {
+                    continue;
+                }
+                let wanted = match kind {
+                    ChangeType::Deleted => false,
+                    ChangeType::Updated => full_updates,
+                    ChangeType::Created => true,
+                };
+                let value = app.db.read(|c| {
+                    let current = if wanted {
+                        db::entry_by_id(c, &entry)?
+                    } else {
+                        None
+                    };
+                    Ok(match current {
+                        Some(row) => serde_json::to_value(to_api(app, c, &row, key)?)?,
+                        None => {
+                            serde_json::json!({ "id": entry, "library": lib, "parent": parent })
+                        }
+                    })
+                })?;
+                out.push(Change {
+                    seq: seq as u64,
+                    kind,
+                    entry: value,
+                    topic: None,
+                    object: None,
+                });
             }
-            let kind = db::change_type(ty);
-            let wanted = match kind {
-                ChangeType::Deleted => false,
-                ChangeType::Updated => full_updates,
-                ChangeType::Created => true,
-            };
-            let current = if wanted { db::entry_by_id(c, &entry)? } else { None };
-            let entry = match current {
-                Some(row) => serde_json::to_value(to_api(app, c, &row, key)?)?,
-                None => serde_json::json!({ "id": entry, "library": lib, "parent": parent }),
-            };
-            out.push(Change { seq: seq as u64, kind, entry });
+            Some(t) if topics.iter().any(|x| x == t) => {
+                let object = match t {
+                    "collections" => {
+                        let Some(col) = crate::collections::get(app, &entry)? else {
+                            continue;
+                        };
+                        if !crate::collections::may_see(app, key, &col) {
+                            continue;
+                        }
+                        if kind == ChangeType::Deleted || col.trashed_at.is_some() {
+                            serde_json::json!({"id": entry, "trashed": true})
+                        } else {
+                            crate::collections::to_json(app, key, std::slice::from_ref(&col))
+                                .map_err(|e| anyhow::anyhow!("{e}"))?
+                                .pop()
+                                .unwrap_or_default()
+                        }
+                    }
+                    "annotations" => {
+                        if !key.may_use(&lib) {
+                            continue;
+                        }
+                        let mut a = crate::annotations::for_entries(
+                            app,
+                            key,
+                            std::slice::from_ref(&entry),
+                        )?
+                        .remove(&entry)
+                        .unwrap_or_default();
+                        a["entry"] = serde_json::json!(entry);
+                        a
+                    }
+                    _ => continue,
+                };
+                out.push(Change {
+                    seq: seq as u64,
+                    kind,
+                    entry: serde_json::Value::Null,
+                    topic: Some(t.to_string()),
+                    object: Some(object),
+                });
+            }
+            Some(_) => {}
         }
-        let next = if out.is_empty() && last == since { since.max(0) } else { last };
-        Ok((out, next))
-    })
+    }
+    let next = if out.is_empty() && last == since {
+        since.max(0)
+    } else {
+        last
+    };
+    Ok((out, next))
 }
 
 fn pruned_through(app: &App) -> i64 {
@@ -90,6 +164,21 @@ pub async fn get_changes(
     Query(q): Query<ChangesQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    let topics: Vec<String> = q
+        .topics
+        .as_deref()
+        .unwrap_or("entries")
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for t in &topics {
+        if !matches!(t.as_str(), "entries" | "collections" | "annotations") {
+            return Err(ApiError::invalid(format!(
+                "topics are entries, collections, annotations; not {t}"
+            )));
+        }
+    }
     let limit = q.limit.unwrap_or(200);
     if !(1..=1000).contains(&limit) {
         return Err(ApiError::invalid("limit is 1 to 1000"));
@@ -129,7 +218,7 @@ pub async fn get_changes(
         let a = app.clone();
         let lib = q.library.clone();
         let (changes, next) = tokio::task::spawn_blocking(move || {
-            read_changes(&a, &key, since, lib.as_deref(), limit, true)
+            read_changes(&a, &key, since, lib.as_deref(), limit, true, &topics)
         })
         .await??;
         return Ok(Json(Changes {
@@ -159,13 +248,13 @@ pub async fn get_changes(
         let _open = open;
         let mut since = since;
         loop {
-            let (a, k, lib) = (app.clone(), key.clone(), library.clone());
-            let res = tokio::task::spawn_blocking(move || read_changes(&a, &k, since, lib.as_deref(), 500, !coalesce)).await;
+            let (a, k, lib, tp) = (app.clone(), key.clone(), library.clone(), topics.clone());
+            let res = tokio::task::spawn_blocking(move || read_changes(&a, &k, since, lib.as_deref(), 500, !coalesce, &tp)).await;
             let Ok(Ok((changes, next))) = res else { break };
             let mut filled: std::collections::BTreeSet<String> = Default::default();
             let mut updates = 0usize;
             for ch in &changes {
-                if coalesce && ch.kind == ChangeType::Updated {
+                if coalesce && ch.kind == ChangeType::Updated && ch.topic.is_none() {
                     updates += 1;
                     if let Some(p) = ch.entry.get("parent").and_then(|v| v.as_str()) {
                         filled.insert(p.to_string());

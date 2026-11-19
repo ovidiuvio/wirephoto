@@ -1006,3 +1006,57 @@ async fn albums_appear_as_folders_only_to_keys_that_ask() {
         .await;
     assert_eq!(v["folder"], landing);
 }
+
+#[tokio::test]
+async fn album_and_rating_changes_come_to_those_who_ask_and_may_see() {
+    let t = setup().await;
+    let a = t.id("a.jpg");
+    let since = t.get("/v1/changes").await["next"].as_i64().unwrap();
+    let album = t
+        .ok(
+            "POST",
+            "/v1/collections",
+            json!({"kind": "album", "name": "Trip", "items": [a]}),
+        )
+        .await;
+    t.ok(
+        "PATCH",
+        &format!("/v1/entries/{a}/annotations"),
+        json!({"rating": 5}),
+    )
+    .await;
+    // Not asked for: gaps in seq only.
+    let v = t.get(&format!("/v1/changes?since={since}")).await;
+    assert!(v["changes"].as_array().unwrap().is_empty(), "{v}");
+    let v = t
+        .get(&format!(
+            "/v1/changes?since={since}&topics=entries,collections,annotations"
+        ))
+        .await;
+    let ch = v["changes"].as_array().unwrap();
+    assert_eq!(ch.len(), 2, "{v}");
+    assert_eq!(ch[0]["topic"], "collections");
+    assert_eq!(ch[0]["type"], "created");
+    assert_eq!(ch[0]["object"]["id"], album["id"]);
+    assert_eq!(ch[1]["topic"], "annotations");
+    assert_eq!(ch[1]["object"]["entry"], a);
+    assert_eq!(ch[1]["object"]["rating"], 5);
+    // Bob reads the library, so he sees the rating, but not Ana's album.
+    let v = t
+        .get_as(
+            &t.bob,
+            &format!("/v1/changes?since={since}&topics=collections,annotations"),
+        )
+        .await;
+    let topics: Vec<&str> = v["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["topic"].as_str().unwrap())
+        .collect();
+    assert_eq!(topics, ["annotations"]);
+    let (s, _) = t
+        .call("GET", "/v1/changes?topics=photos", &t.key, None)
+        .await;
+    assert_eq!(s, 400);
+}

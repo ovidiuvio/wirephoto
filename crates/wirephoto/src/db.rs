@@ -176,6 +176,8 @@ const ADDED_COLUMNS: &[(&str, &str)] = &[
     // The album an upload joins once stored (docs/proposal.md, 5.1): kept with the upload, so one that finishes
     // after a restart still joins it.
     ("tus", "collection TEXT"),
+    // Changes to other things than entries (docs/proposal.md, 6.8): `collections`, `annotations`; NULL: entries.
+    ("changes", "topic TEXT"),
 ];
 
 impl Db {
@@ -593,6 +595,27 @@ pub fn record_change(
     t.execute(
         "INSERT INTO changes (time, type, entry, library, parent) VALUES (?, ?, ?, ?, ?)",
         params![crate::util::now_secs(), ty, entry, library, parent],
+    )?;
+    Ok(t.last_insert_rowid())
+}
+
+/// A change to a collection or an entry's annotations, in the same sequence as entries' changes: `id` is the
+/// collection's or the entry's.
+pub fn record_topic(
+    t: &Connection,
+    topic: &str,
+    kind: ChangeType,
+    id: &str,
+    library: &str,
+) -> rusqlite::Result<i64> {
+    let ty = match kind {
+        ChangeType::Created => 0,
+        ChangeType::Updated => 1,
+        ChangeType::Deleted => 2,
+    };
+    t.execute(
+        "INSERT INTO changes (time, type, entry, library, topic) VALUES (?, ?, ?, ?, ?)",
+        params![crate::util::now_secs(), ty, id, library, topic],
     )?;
     Ok(t.last_insert_rowid())
 }

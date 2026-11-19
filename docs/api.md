@@ -434,6 +434,7 @@ catch up from the last number they saw.
 | `since` | Changes after this number. Without it, the response only gives the current number. |
 | `library` | One library's changes. |
 | `limit` | Default 200, maximum 1000. |
+| `topics` | `entries` (the default), `collections`, `annotations`, comma-separated. A change of another topic carries `topic` and `object` (the collection; or `{entry, ...annotations}`) instead of `entry`, in the same sequence; each is sent only to callers who may see it. Topics not asked for are gaps in `seq`. |
 | `coalesce` | `true`: changes from indexing (facts read, hashes) come as one `filled` event per folder at most every few seconds, `{"type": "filled", "parents": [...], "count": 412}`, instead of one per file; changes made by people and apps still come one by one. For a UI that re-reads what is on screen. |
 
 Response: `{"changes": [...], "next": 918273}`. Pass `next` as `since` next time; fewer than `limit` changes

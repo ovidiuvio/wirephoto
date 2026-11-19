@@ -503,6 +503,20 @@ pub fn apply(
             "the annotations changed since you read them (now {current:?})"
         )));
     }
+    if change.shared() {
+        let _ = app.db.write(|t| {
+            for r in rows {
+                crate::db::record_topic(
+                    t,
+                    "annotations",
+                    wirephoto_api::ChangeType::Updated,
+                    &r.id,
+                    &r.library,
+                )?;
+            }
+            Ok(())
+        });
+    }
     app.changed();
     Ok(())
 }

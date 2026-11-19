@@ -11,7 +11,7 @@ use std::sync::Arc;
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Map, Value as J, json};
-use wirephoto_api::Kind;
+use wirephoto_api::{ChangeType, Kind};
 
 use crate::accounts::Role;
 use crate::app::App;
@@ -21,6 +21,18 @@ use crate::http::error::{ApiError, ApiResult};
 use crate::principal::Principal;
 use crate::search;
 use crate::util;
+
+/// Records a change to a collection in the change log (`topics=collections`, docs/proposal.md 6.8) and wakes
+/// the live streams.
+pub fn note(app: &App, kind: ChangeType, id: &str) {
+    if let Err(e) = app.db.write(|t| {
+        db::record_topic(t, "collections", kind, id, "")?;
+        Ok(())
+    }) {
+        tracing::warn!("recording a collection change: {e:#}");
+    }
+    app.changed();
+}
 
 /// Days a deleted collection stays in the album trash.
 pub const TRASH_DAYS: i64 = 30;
@@ -612,7 +624,7 @@ pub fn create(app: &App, p: &Principal, n: NewCol) -> ApiResult<Col> {
         insert_items(t, &id, &rows, None, &p.id, now)?;
         Ok(())
     })?;
-    app.changed();
+    note(app, ChangeType::Created, &id);
     get(app, &id)?.ok_or_else(ApiError::internal)
 }
 
@@ -760,7 +772,7 @@ pub fn add_items(
             util::now_secs(),
         )?)
     })?;
-    app.changed();
+    note(app, ChangeType::Updated, &c.id);
     Ok((added, n - added))
 }
 
@@ -793,7 +805,7 @@ pub fn move_items(app: &App, c: &Col, ids: &[String], before: Option<&str>) -> A
         )?;
         Ok(())
     })?;
-    app.changed();
+    note(app, ChangeType::Updated, &c.id);
     Ok(())
 }
 
@@ -807,7 +819,7 @@ pub fn caption_item(app: &App, c: &Col, id: &str, caption: Option<String>) -> Ap
     if n == 0 {
         return Err(ApiError::not_found().detail("not in this album"));
     }
-    app.changed();
+    note(app, ChangeType::Updated, &c.id);
     Ok(())
 }
 
@@ -840,7 +852,7 @@ pub fn remove_items(app: &App, c: &Col, ids: &[String]) -> ApiResult<usize> {
         }
         Ok(n)
     })?;
-    app.changed();
+    note(app, ChangeType::Updated, &c.id);
     Ok(n)
 }
 
@@ -950,7 +962,7 @@ pub fn update(app: &Arc<App>, p: &Principal, id: &str, m: &Map<String, J>) -> Ap
             )?;
             Ok(())
         })?;
-        app.changed();
+        note(app, ChangeType::Updated, &c.id);
     }
     get(app, &c.id)?.ok_or_else(ApiError::not_found)
 }
@@ -970,7 +982,7 @@ pub fn trash(app: &App, p: &Principal, id: &str) -> ApiResult<()> {
         )?;
         Ok(())
     })?;
-    app.changed();
+    note(app, ChangeType::Deleted, &c.id);
     Ok(())
 }
 
