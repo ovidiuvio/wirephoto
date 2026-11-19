@@ -2,6 +2,15 @@
 #
 # wirephoto: one image for linux/amd64 and linux/arm64 (CI builds each natively and merges them).
 
+# The web UI (Svelte, built by Vite into ui/dist, then embedded in the binary). Its output is the same on every
+# architecture, so it is built once, natively.
+FROM --platform=$BUILDPLATFORM node:22-trixie-slim AS ui
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY ui/ ./
+RUN npm run build
+
 FROM rust:1-trixie AS build
 # libjpeg-turbo is built from source (Debian ships 2.x; the TurboJPEG 3 API is needed), with SIMD (nasm on
 # x86_64; NEON needs nothing extra on arm64). jpegli and Highway are built from crates/jpegli-sys/vendor (C++,
@@ -11,6 +20,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
+COPY --from=ui /ui/dist ui/dist
 # The commit, shown in the log and `wirephoto status` (CI passes it).
 ARG WIREPHOTO_COMMIT=
 ENV TURBOJPEG_SOURCE=vendor \

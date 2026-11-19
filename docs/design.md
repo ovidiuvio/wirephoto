@@ -44,6 +44,13 @@ previews), capture time (for sorting), duration (videos) and a SHA-256 hash.
 | **Entry** | A folder or a file in a library. Everything an app reads or changes is an entry. |
 | **Key** | An app's access: a secret with a scope, optionally tied to a browser origin. Created on the server. |
 | **Change** | A numbered record of what happened to an entry, for catching up or listening live. |
+| **Person** | Someone with an account: the owner, admins and members. Keys belong to a person and never do more than they may. Each library is shared with everyone, with some people, or private to its owner; a person may have a personal library of their own. |
+| **Collection** | An album (photos chosen by hand, in their order), a smart album (a saved search) or a set (a folder of them). Holds references: a photo can be in any number. |
+| **Annotation** | A rating, flag, colour label, keywords, title or caption on a file, shared by everyone who sees it; favourites are each person's. |
+| **Share** | A collection given to people with a role, or to anyone holding a link. |
+
+The design of accounts, collections, shares and the web UI is in [proposal.md](proposal.md) (the server and
+API) and [proposal-ui.md](proposal-ui.md) (the UI).
 
 ## Feature set
 
@@ -145,7 +152,11 @@ work. `wirephoto keys …` manages keys. Nothing else runs.
 |---|---|
 | `files` | All disk access, confined to the library roots by the kernel (`openat2` with `RESOLVE_BENEATH`, via `cap-std`). Range reads, streamed atomic writes (temp file in the target folder, fsync, rename), digest checks, copies (reflinks where available), the trash folder. |
 | `indexer` | Keeps the index equal to the disk. Start-up scan in passes: folders and names first, then media facts (EXIF orientation, capture time, dimensions), then hashes, each at idle priority and in inode order. Then inotify, or polling of folder modification times (only changed folders are re-read). The watcher is registered before the scan and its events applied after it, so nothing changed during a scan is missed. On Linux each indexed folder has its own watch, so ignored folders (Synology's per-photo `@eaDir`) cost none; at the system's watch limit it polls instead. Keeps a file's ID across renames and moves (same device and inode); a moved folder is re-listed with everything below it. Never takes storage that went away for files deleted: a library whose folder is missing, unreadable, or empty while the index has entries in it (an unmounted share's mountpoint) is *offline* — its index kept as it was, listed as last indexed, what needs the disk `503 storage-unavailable`, background work on it held — and opened again once its folder is back (looked at every 30 s; also when the folder at its path is no longer the one open, a share mounted or unmounted there). A pass that would delete more than half a library at once (and at least 100 entries) deletes nothing and holds them, looked at again every minute, until they are back or `wirephoto accept-deletions` says they were deleted. A missing library folder at start does not stop the server. Both show in `wirephoto status`. |
-| `index` | SQLite (WAL): entries, hashes, the change log (30 days), keys. Deleting it costs a rescan, never data. |
+| `index` | SQLite (WAL): entries, hashes, the change log (30 days), a full-text index of names and paths. Deleting it costs a rescan, never data. Its readers attach `state.db`, so a search or smart album joins files with their ratings in one statement. |
+| `state` | `state.db` (SQLite): what cannot be rebuilt from the disks: the secret, people, sessions, keys, settings set in the UI, libraries added in the UI with their owners and visibility, collections, annotations, shares. References to files carry the file's size, name and SHA-256, and re-attach when an entry ID goes away (a rebuilt index). Backed up with `VACUUM INTO`. |
+| `principal` | Who is calling (a key, a session) and what they may read and write, library by library; every query is scoped by it. |
+| `collections`, `annotations`, `search`, `shares` | Albums and their items, ratings and keywords, the query language compiled to SQL (2 s limit), shares and their guest endpoints (with a streamed zip). |
+| `settings` | Settings in layers: `wirephoto.toml`, then the UI, then defaults; live ones apply at once. |
 | `previews` | Requests and background work have separate decode workers; the background ones run at nice 10, so they take only the CPU requests leave, and while the API is in use (`[background] yield_seconds`) pre-generation goes one at a time and hashing waits. Reading facts, making previews and hashing run side by side (light work, CPU, disk), none waiting for another to finish. `wirephoto pause`/`resume` hold background work. Memory cache (moka), then disk cache (redb), then the scheduler: identical requests coalesce (pre-generation included), newest first, work nobody waits for is cancelled. Pre-generates the 640 px preview of every photo, the size filmstrips and galleries use. Previews are keyed by content once a file's SHA-256 is known, so copies share one set; until then by entry and etag (the indexer moves them when it hashes the file; uploads and API copies know the hash at once). An hourly sweep removes previews no file needs any more (deleted, changed, or superseded by the content key; trashed files keep theirs). |
 | `decode` | Worker processes: RAW embedded previews and LibRaw, libjpeg-turbo with DCT scaling, HEIC through ffmpeg (libheif for what it cannot), libvips for other formats, ffmpeg for video posters; HEVC, large baseline JPEGs and video on the GPU when one is found working at start (VA-API: Intel Quick Sync, AMD), the CPU path otherwise and whenever the GPU fails; resize with `fast_image_resize`. Encodes with **jpegli** (4:2:0, baseline) for the cached 640 px previews, where size matters, and **libjpeg-turbo** for the sizes made on demand, where speed matters (see Previews). |
 | `audit` | The access log (a line per request: method, path with signatures hidden, status, time, size, key, client) and the audit trail (changes, refused requests, key changes, trash emptied), the latter also in the index for `wirephoto audit`. A progress line per library every 30 s, and a snapshot for `wirephoto status`, which also shows preview times by type. |
@@ -246,6 +257,13 @@ so.
   read-only library can be mounted `:ro`.
 - **Writes**: conditional, integrity-checkable, logged with the key that made them; deletes go through the
   trash.
+- **People**: passwords hashed with argon2id; sign-in throttled per address; the session cookie is `HttpOnly`,
+  `SameSite=Lax` and `Secure` over HTTPS, and a session request that changes anything must come from the server's
+  own origin with `X-Wirephoto`. A private library is private from everyone else, admins included, through every
+  endpoint.
+- **Share links**: tokens stored hashed; guests see share-scoped IDs only, every request checks the share still
+  reaches the item, and a new password or link retires every URL handed out.
+- **Web UI**: a strict content security policy; user text is rendered as text only.
 
 ## Configuration
 

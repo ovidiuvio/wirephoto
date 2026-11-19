@@ -13,6 +13,10 @@ browse, open, organise and save photos there.
   VA-API GPUs): off unless `[decode] gpu = "on"`.
 - **Safe with your files**: the folders on disk stay the truth; byte writes are version-checked and
   integrity-checked; deletes go to a trash.
+- **A web UI to run it all**: a photo timeline, folders, a viewer, uploads from the browser, albums (a photo in
+  any number of them), smart albums, ratings and keywords, search, duplicates, sharing with family or by link
+  (with a password, an expiry and a zip), people with their own private libraries and storage quotas, keys,
+  settings and the server's health. Built into the binary; served at `/`.
 - **Small to run**: one container, one config file, one data folder.
 
 [docs/design.md](docs/design.md) explains what it does and why; [docs/api.md](docs/api.md) is the HTTP contract.
@@ -30,7 +34,11 @@ with [docker-compose.yml](docker-compose.yml) and a `wirephoto.toml` next to it 
 On a Synology NAS, follow [docs/synology.md](docs/synology.md): Container Manager, permissions, decoding on the
 GPU (Intel Quick Sync), watch limits and HTTPS, step by step.
 
-Create a key for each app, on the server:
+Open the server in a browser: on first start the log prints a setup link with a one-time code, which makes the
+owner's account. Everything else, people, libraries, keys and settings, can then be managed there (settings in
+`wirephoto.toml` still win, and show as locked).
+
+Or create a key for each app on the server:
 
 ```bash
 docker compose exec wirephoto wirephoto keys create --name lith --scope write --origin https://lith.example.com

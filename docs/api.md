@@ -16,6 +16,11 @@ are in [design.md](design.md).
 8. [Changes](#8-changes)
 9. [Errors](#9-errors)
 10. [Endpoint index](#10-endpoint-index)
+11. [People, sessions and libraries](#11-people-sessions-and-libraries)
+12. [Photos: timeline, ratings, search](#12-photos-timeline-ratings-search)
+13. [Albums](#13-albums)
+14. [Shares](#14-shares)
+15. [Running the server](#15-running-the-server)
 
 ## 1. Conventions
 
@@ -42,7 +47,8 @@ are in [design.md](design.md).
 
 ## 2. Authentication
 
-Every request except `GET /v1` and `GET /healthz` carries an API key:
+Apps authenticate with an API key; the web UI with a session cookie (section 11). Every request except `GET /v1`,
+`GET /healthz` and a share link's guest endpoints (section 14) carries one or the other:
 
 ```
 Authorization: Bearer wp_k3JxQ0r7…
@@ -428,6 +434,7 @@ catch up from the last number they saw.
 | `since` | Changes after this number. Without it, the response only gives the current number. |
 | `library` | One library's changes. |
 | `limit` | Default 200, maximum 1000. |
+| `coalesce` | `true`: changes from indexing (facts read, hashes) come as one `filled` event per folder at most every few seconds, `{"type": "filled", "parents": [...], "count": 412}`, instead of one per file; changes made by people and apps still come one by one. For a UI that re-reads what is on screen. |
 
 Response: `{"changes": [...], "next": 918273}`. Pass `next` as `since` next time; fewer than `limit` changes
 means the app is up to date.
@@ -467,6 +474,12 @@ Apps act on `code`; `title` and `detail` are for people.
 | `checksum-mismatch` | 460 | tus: the bytes do not match `Upload-Checksum`, or the file its `sha256` |
 | `history-expired` | 410 | `since` is older than the kept history |
 | `version-mismatch` | 412 | `If-Match` failed (`PATCH`, `DELETE`) |
+| `too-many-attempts` | 429 | Sign-in or a link's password tried too often from this address; `detail` says when to try again |
+| `quota-exceeded` | 507 | A write would take a person or a library over its quota, or a disk under its free-space floor; `detail` has the numbers |
+| `smart-collection` | 409 | Adding to, removing from or reordering a smart album |
+| `read-only-collection` | 409 | Writing through an album shown as a folder that cannot take it (a smart album, a set, the Albums root) |
+| `no-landing-folder` | 409 | An upload into an album whose landing folder the uploader may not write, and no upload folder of their own |
+| `password-required` | 401 | A share link with a password, not unlocked |
 | `too-large` | 413 | Over a limit (batch, previews) |
 | `unsupported-media` | 415 | Cannot preview this file |
 | `not-cached` | 504 | `only-if-cached` and the preview is not made yet |
@@ -493,3 +506,187 @@ Apps act on `code`; `title` and `detail` are for people.
 | POST | `/v1/previews` | Many previews, streamed |
 | POST | `/v1/batch` | Many requests in one |
 | GET | `/v1/changes` | Changes since, or live |
+| GET | `/v1/timeline` | Days with photos (section 12) |
+| POST | `/v1/uploads/target` | Where an upload lands |
+| GET | `/v1/search`, `/v1/search/suggest` | Search; completions |
+| PATCH | `/v1/entries/{id}/annotations` | Rate, flag, label, keywords, favourite |
+| POST | `/v1/annotations` | The same for a selection |
+| GET, PATCH | `/v1/keywords`, `/v1/keywords/{id}` | Keywords |
+| GET | `/v1/duplicates` · POST `/v1/duplicates/keep` | Files with the same bytes; keep one |
+| GET, POST | `/v1/collections` | Albums, smart albums, sets (section 13) |
+| POST | `/v1/collections/holding` | Which albums hold a selection |
+| GET, PATCH, DELETE | `/v1/collections/{id}` | One collection |
+| GET, POST, PATCH, DELETE | `/v1/collections/{id}/items` | Its items |
+| GET | `/v1/entries/{id}/collections` | The albums holding an entry |
+| GET, POST · PATCH, DELETE | `/v1/shares` · `/v1/shares/{id}` | Shares (section 14) |
+| GET | `/v1/shared` | Collections shared with the caller |
+| GET | `/s/{token}` · `/v1/s/{token}…` | A share link's page and guest endpoints |
+| GET, POST · DELETE | `/v1/keys` · `/v1/keys/{id}` | The caller's own keys (section 11) |
+| GET, PUT | `/v1/libraries/{id}/access` | Who sees a library |
+| GET, POST, PATCH | `/auth/state`, `/auth/setup`, `/auth/login`, `/auth/logout`, `/auth/me`, `/auth/invite/{token}` | Sessions and accounts |
+| … | `/v1/admin/…` | Managing the server (section 15) |
+
+## 11. People, sessions and libraries
+
+wirephoto has **people** (owner, admins, members). Each key belongs to a person and never does more than they
+may; keys made with `wirephoto keys create` belong to the owner. A person's **libraries they may read** are those
+shared with everyone, those shared with them, and their own; a **private** library is private from everyone
+else, admins included, through every endpoint (listings, timeline, search, smart albums, duplicates, hash
+lookups, `copyOf`, changes).
+
+**The web UI signs in with a session**: `POST /auth/login {name, password}` sets the `wp_session` cookie
+(`HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS). A request with the cookie that changes anything must come from
+the server's own origin (or one in `[http] origins`) and carry `X-Wirephoto: 1`. Byte URLs for a session are
+signed for the person (`sig=u.…`) and stop working when they change their password or are disabled.
+
+| | |
+|---|---|
+| `GET /auth/state` | `{ui, setup, secure}`: whether the UI is on, the server needs its owner, the connection is HTTPS |
+| `POST /auth/setup` | `{code, name, password}`: the owner, once, with the code printed in the server's log |
+| `POST /auth/login` · `/auth/logout` | Sign in (throttled per address) · out |
+| `GET, PATCH /auth/me` | Who is signed in, their usage and upload folder · change name, password, upload folder |
+| `GET, POST /auth/invite/{token}` | Who an invitation is for · accept it with a password |
+| `GET, POST /v1/keys` · `DELETE /v1/keys/{id}` | The caller's own keys. `{name, scope, scopes?, libraries?, origin?, folders?, expires?}`; the token is shown once |
+| `GET, PUT /v1/libraries/{id}/access` | `{visibility: everyone\|people\|private, everyoneAccess, people: [{user, access}]}`, for the library's owner and admins |
+| `POST /v1/uploads/target` | `{folder?}` or `{collection?}` or `{}` → `{folder, library, path}`: where an upload lands, made if needed (`Uploads/<date>` in the person's own library by default) |
+
+`GET /v1` adds `features` (`accounts`, `admin`, `ui`, `collections`, `annotations`, `shares`, `timeline`,
+`search`, `albumFolders`) and `user`. Libraries add `owner`, `visibility`, `access` (`read` or `write` for the
+caller), `personal` and `usage` (`{bytes, trashBytes, files, quota?}`). Key scopes beyond `read`/`write` are in
+`key.scopes`: `annotate`, `share`, `upload`, `admin:read`, `admin`.
+
+**Quotas.** A write that would take its person or library over quota, or the disk under its free-space floor
+(2% or 5 GB, the smaller), is refused before the first byte with `507 quota-exceeded`. Reading, renaming, moving
+and trashing never are.
+
+## 12. Photos: timeline, ratings, search
+
+- `GET /v1/timeline?scope=all|mine|shared|library:<id>|folder:<id>` → `{buckets: [{day, count, aspect}], undated,
+  unread}`: one row per day (the photo's own local date), newest first. List a day with
+  `GET /v1/entries?all=true&takenOn=2026-10-12`, the undated ones with `takenOn=none`.
+- `GET /v1/entries` and `GET /v1/entries/{id}` take `include=annotations,albums`, and filter with `rating`
+  (`4`, `>=4`), `flag` (`pick`, `reject`, `none`), `label`, `keyword` (includes those under it), `favourite`, and
+  `q` (the query language below). `all=true` lists across every library the caller may read. `media.color` is
+  the photo's average colour (`#rrggbb`), for a placeholder.
+- **Annotations** belong to the file and are shared by everyone who sees it (favourites are each person's):
+
+  ```json
+  "annotations": {"rating": 4, "flag": 1, "label": "green", "keywords": [["Travel", "Portugal"]],
+                  "title": null, "caption": "Alfama", "favourite": true, "etag": "Qm9…",
+                  "times": {"rating": "2026-11-19T10:02:11Z"}}
+  ```
+
+  `PATCH /v1/entries/{id}/annotations` changes only the fields it names (`If-Match` with the annotations' etag
+  is optional); `keywords` is a whole list or `{add, remove}`. `POST /v1/annotations {ids, set}` does a
+  selection, all or none. Changing them needs write access to the file's library or the `annotate` grant;
+  favourites need only read access. `rating` 0 is unrated; `flag` is 1, -1 or 0.
+- `GET /v1/keywords` → `{items: [{id, parent, name, count}]}`, only keywords on photos the caller sees;
+  `PATCH /v1/keywords/{id} {name?, parent?}` (owners and admins) renames or moves one, merging into a twin.
+- **Search**: `GET /v1/search?q=…&limit&cursor&include` → `{items, next, partial}`, newest first, across every
+  library the caller may read; a query that runs past 2 s answers with what it has and `partial: true`.
+  `GET /v1/search/suggest?q=` → folders, albums, keywords and dates, each with the `query` to run.
+
+  | Term | |
+  |---|---|
+  | bare words | Name and path (substrings), titles, captions, keywords |
+  | `kind:`, `ext:` | `raw`, `image`, `video`; `arw`, `heic` |
+  | `taken:` | `2026`, `2026-10`, `2026-10-12`, `2026-01..2026-03`, `last30d`, `last12m`, `onthisday` |
+  | `rating:`, `flag:`, `label:`, `keyword:`, `fav:` | Annotations |
+  | `in:`, `under:`, `lib:` | An album or set (name or ID), a folder (ID or path), a library |
+  | `dup:`, `noalbum:`, `trashed:` | Has copies, in none of the caller's albums, in the trash |
+  | `-term`, `"quoted words"` | Not; a value with spaces |
+
+- **Duplicates**: `GET /v1/duplicates?library=&limit&cursor` → `{groups: [{sha256, size, count, wasted, items}],
+  next, total: {groups, wasted}}` within what the caller reads. `POST /v1/duplicates/keep {keep, trash: [ids]}`
+  trashes the copies and moves their album memberships, keywords, favourites and any rating the kept one lacks
+  to it.
+
+## 13. Albums
+
+A **collection** is an **album** (photos chosen by hand, in their own order), a **smart album** (a saved query,
+evaluated within what the person looking may read) or a **set** (a folder of collections). Collections hold
+references: a photo can be in any number of albums, and removing it from one never touches the file.
+
+```json
+{"id": "col_7Hq", "kind": "album", "parent": null, "owner": {"id": "usr_9", "name": "Ana"}, "mine": true,
+ "access": "edit", "name": "Lisbon 2026", "description": null, "rules": null, "sort": "custom",
+ "cover": {"id": "ent_k82Pq", "preview": "/v1/entries/ent_k82Pq/preview/{size}.jpg?v=…&sig=…", "color": "#7a8b99"},
+ "landing": "ent_Upl0", "count": 87, "shared": true, "created": "…", "updated": "…"}
+```
+
+| | |
+|---|---|
+| `GET /v1/collections?parent=&kind=&trashed=true&all=true` | The caller's collections and those shared with them; the album trash; every one (admins) |
+| `POST /v1/collections` | `{kind, name, parent?, description?, rules?, sort?, items?}`: `items` makes an album from a selection in one call |
+| `GET, PATCH, DELETE /v1/collections/{id}` | `PATCH` `name`, `description`, `rules` (its owner only), `sort` (`custom`, `taken`, `-taken`, `name`, `added`), `cover`, `coverFocus`, `landing`, `parent`, `trashed: false`; `DELETE` to the album trash (30 days) |
+| `GET /v1/collections/{id}/items` | Entries in order, each with `item: {position, caption, addedBy, addedAt}`; the filters and `include` of `/v1/entries` |
+| `POST /v1/collections/{id}/items` | `{ids, before?}` → `{added, already}` (idempotent) |
+| `PATCH /v1/collections/{id}/items` | `{ids, before}` moves them (`before` null: to the end); `{id, caption}` |
+| `DELETE /v1/collections/{id}/items` | `{ids}` → `{removed}` |
+| `POST /v1/collections/holding` | `{ids}` → `{items: [{id, name, count, of}]}`: the picker's ticks |
+| `GET /v1/entries/{id}/collections` | The caller's albums holding it |
+
+**Uploading into an album**: `POST /v1/uploads/target {collection}` gives its landing folder (made, when it has
+none, as a folder named after the album in the uploader's upload folder); upload there with tus and
+`Upload-Metadata: collection <base64 album ID>`, and the file joins the album when the upload completes, even
+after a restart.
+
+**Albums as folders.** A key made with **Show albums as folders** (`folders: true`; `features.albumFolders` in
+`GET /v1`) sees one more library, `lib_collections` (`virtual: true`, root `col_root`), whose folders are the
+caller's sets and albums (`virtual: true`). An album's children are the real entries. On a virtual folder,
+`PUT …/children/{name}` and tus store into the landing folder and add the file; `POST /v1/entries` with
+`kind: folder` makes an album and with `copyOf` adds an entry; `PATCH` renames, moves between sets or restores;
+`DELETE` sends the album to the album trash. `DELETE /v1/entries/ent_…` still trashes **the file**.
+
+## 14. Shares
+
+A share gives a collection or a folder to **people** (members with a role: `viewer`, `contributor` who may add,
+`editor` who may also rename and reorder; albums and sets only) and/or by **link**.
+
+| | |
+|---|---|
+| `POST /v1/shares` | `{target, members?: [{user, role}], link?: {password?, expires?, allow?: [originals, zip, dates, captions], maxPreview?, title?}}` → the share, with `url` (`/s/<token>`) shown **once** when a link is made |
+| `GET /v1/shares?target=` | Shares the caller made or may manage, with `usage: {views, downloads}` |
+| `PATCH /v1/shares/{id}` | `{members?, link?}`; `link: null` removes it, `link.renew: true` makes a new one (the old stops) |
+| `DELETE /v1/shares/{id}` | Revokes: members lose it, the link and every URL handed out stop working |
+| `GET /v1/shared` | Collections shared with the caller, with `role` and `sharedBy` |
+
+Sharing needs the `share` grant on keys. Members see a shared album as its owner does, and can open its photos
+even in libraries they cannot read, and nothing else.
+
+**Guests** (no key, no session):
+
+| | |
+|---|---|
+| `GET /s/{token}` | The page (the UI), with Open Graph tags unless it has a password |
+| `GET /v1/s/{token}` | `{title, count, cover, allow, maxPreview, expires, password, locked}`; only `{password, locked}` while locked |
+| `POST /v1/s/{token}/unlock` | `{password}` → a cookie for this share, 7 days (throttled per address) |
+| `GET /v1/s/{token}/items?limit&cursor` | `{items: [{id: "si_…", kind, width, height, orientation, color, duration, preview, taken?, caption?, name?, size?, content?}], next}` |
+| `GET /v1/s/{token}/items/{si}/preview/{size}.jpg`, `…/content` | Bytes, signed for the share; previews up to `maxPreview`, originals only with `originals` |
+| `GET /v1/s/{token}/zip` | Everything, stored, streamed, with `Content-Length`; with `zip`, one at a time per address |
+
+Guests see share-scoped IDs only: no entry IDs, paths, folders, libraries or people. Every request checks that the
+share still reaches the item; a new password or link retires every URL handed out.
+
+## 15. Running the server
+
+`/v1/admin/*` needs an owner or admin session, or a key with `admin` (`admin:read` for reads); `[admin] enabled
+= false` turns it off (404).
+
+| | |
+|---|---|
+| `GET /v1/admin/status` | The status snapshot and live readings (as `wirephoto status --json`) |
+| `GET, POST /v1/admin/keys` · `DELETE /v1/admin/keys/{id}` | Every key |
+| `GET, POST /v1/admin/users` · `PATCH, DELETE /v1/admin/users/{id}` · `POST …/{id}/invite` | People: `{name, display?, role?, password?, quota?}` (no password: an invitation link); `DELETE ?handTo=` hands their library on |
+| `GET, POST /v1/admin/libraries` · `PATCH, DELETE /v1/admin/libraries/{id}` | Libraries: add (`{id, name, path, owner?, visibility?, …}`), change, detach (files stay) |
+| `GET /v1/admin/folders?path=` | Folders the server can see, for the library picker |
+| `GET /v1/admin/usage` | Everyone's and every library's usage against its quota |
+| `GET /v1/admin/audit` | The audit trail, paged and filtered |
+| `GET, PATCH /v1/admin/settings` | Every setting: `{key, value, default, source: default\|ui\|toml, applies: live\|restart\|file-only, kind, choices, help, pending}`; `PATCH {key: value\|null}` |
+| `GET /v1/admin/settings/export` | The effective configuration as `wirephoto.toml` |
+| `POST /v1/admin/restart` | `202`, then stops cleanly for the restart policy to start it again (`409` with `[admin] restart = false`) |
+| `POST /v1/admin/pause`, `/resume` | Background work |
+| `GET, PUT /v1/admin/tls` | The certificate's subject and validity; `{cert, key}` (PEM) replaces it and reloads it in place |
+
+Settings come from `wirephoto.toml` first (shown locked), then from the UI, then the defaults. `data`, `listen`,
+TLS on or off, and turning the UI or admin off are set in the file only.
