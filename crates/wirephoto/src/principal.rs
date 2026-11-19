@@ -213,6 +213,15 @@ pub struct Principal {
     pub user: Option<UserRow>,
     pub person: Person,
     access: HashMap<String, Access>,
+    /// Smart albums shared with the person: what their rules match, as their owner sees it (SQL over `e`).
+    pub smart: Vec<SmartReach>,
+}
+
+/// A smart album shared with someone, compiled: the photos it lets them reach.
+#[derive(Debug, Clone)]
+pub struct SmartReach {
+    pub sql: String,
+    pub args: Vec<rusqlite::types::Value>,
 }
 
 impl Principal {
@@ -269,6 +278,7 @@ impl Principal {
             user,
             person,
             access,
+            smart: Vec::new(),
         }
     }
 

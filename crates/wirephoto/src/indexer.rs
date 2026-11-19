@@ -1682,6 +1682,11 @@ pub async fn upkeep(app: Arc<App>) {
             })
             .await;
         }
+        if tick % 120 == 2 {
+            // state.db, nightly (and at the first upkeep after a start without one from today).
+            let a = app.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::http::manage::nightly(&a)).await;
+        }
         if tick % 10 == 3 {
             // Album items and annotations whose file's entry went away re-attach to the file seen again.
             let a = app.clone();

@@ -9,6 +9,7 @@ pub mod bytes;
 pub mod changes;
 pub mod entries;
 pub mod error;
+pub mod manage;
 pub mod organise;
 pub mod people;
 pub mod server;
@@ -543,6 +544,27 @@ pub fn router(app: Arc<App>) -> Router {
             axum::routing::delete(admin::admin_revoke_key),
         )
         .route("/v1/admin/audit", get(admin::audit_trail))
+        .route("/auth/sessions", get(manage::my_sessions))
+        .route(
+            "/auth/sessions/end-others",
+            post(manage::end_other_sessions),
+        )
+        .route(
+            "/auth/sessions/{id}",
+            axum::routing::delete(manage::end_my_session),
+        )
+        .route(
+            "/v1/admin/users/{id}/sessions",
+            get(manage::user_sessions).delete(manage::end_user_sessions),
+        )
+        .route("/v1/people", get(manage::people))
+        .route("/v1/admin/libraries/{id}/storage", get(manage::storage))
+        .route("/v1/admin/libraries/{id}/rescan", post(manage::rescan))
+        .route(
+            "/v1/admin/backups",
+            get(manage::backups).post(manage::make_backup),
+        )
+        .route("/v1/admin/backups/{name}", get(manage::download_backup))
         .route(
             "/v1/admin/settings",
             get(server::settings).patch(server::update_settings),

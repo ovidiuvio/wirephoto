@@ -1,9 +1,9 @@
 //! Shares (docs/proposal.md, 6.7 and 7.4): a collection or a folder for someone else.
 //!
-//! - **With people**: members with a role on an album or a set of albums (viewer, contributor, editor). They see
-//!   it in their Albums, and its photos even when they cannot read the library holding them: a share reaches
-//!   exactly what it names, and nothing else (invariant 4). Folders are given to people through their library's
-//!   access instead (6.12), and a smart album by link (its matches are worked out as its owner's).
+//! - **With people**: members with a role on an album, a smart album or a set (viewer, contributor, editor). They
+//!   see it in their Albums, and its photos even when they cannot read the library holding them: a share reaches
+//!   exactly what it names, and nothing else (invariant 4); a smart album's matches are worked out as its owner
+//!   sees them. Folders are given to people through their library's access instead (6.12).
 //! - **By link**: `/s/<token>` for anyone holding it, optionally with a password and an expiry, previews up to a
 //!   size, originals and the zip only when allowed. Guests see share-scoped item IDs (`si_…`) and nothing about
 //!   paths, folders, libraries or people.
@@ -16,7 +16,7 @@ use serde_json::{Value as J, json};
 use sha2::{Digest, Sha256};
 
 use crate::app::App;
-use crate::collections::{self, ColKind};
+use crate::collections;
 use crate::http::entries::load;
 use crate::http::error::{ApiError, ApiResult};
 use crate::principal::Principal;
@@ -318,13 +318,7 @@ fn check_members(app: &App, s_target: &str, members: &[Member]) -> ApiResult<Vec
             "folders are given to people through their library's access (Libraries › Access); share a folder by link",
         ));
     }
-    if let Some(c) = collections::get(app, s_target)?
-        && c.kind == ColKind::Smart
-    {
-        return Err(ApiError::invalid(
-            "a smart album is shared by link; to share its photos with people, make an album of them",
-        ));
-    }
+
     for m in members {
         let role = Role::parse(&m.role)
             .ok_or_else(|| ApiError::invalid("role is viewer, contributor or editor"))?;

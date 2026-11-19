@@ -670,3 +670,133 @@ async fn an_upload_only_key_is_made_for_a_folder_its_maker_may_write() {
         .await;
     assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
 }
+
+#[tokio::test]
+async fn sessions_people_storage_and_backups() {
+    let t = setup().await;
+    let owner = t.owner().await;
+    // A second sign-in from elsewhere.
+    let r = t
+        .call(
+            "POST",
+            "/auth/login",
+            "",
+            Some(json!({"name": "ovidiu", "password": "a long password"})),
+        )
+        .await;
+    let other = r.cookie();
+    let v = t.call("GET", "/auth/sessions", &owner, None).await.json();
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{v}");
+    assert_eq!(items.iter().filter(|s| s["current"] == true).count(), 1);
+    let r = t
+        .call("POST", "/auth/sessions/end-others", &owner, Some(json!({})))
+        .await;
+    assert_eq!(r.json()["ended"], 1);
+    assert_eq!(
+        t.call("GET", "/auth/me", &other, None).await.status,
+        401,
+        "signed out there"
+    );
+    assert_eq!(
+        t.call("GET", "/auth/me", &owner, None).await.status,
+        200,
+        "still signed in here"
+    );
+
+    // People, for sharing; an admin signs someone out everywhere.
+    let bob = t.member(&owner, "bob").await;
+    let v = t.call("GET", "/v1/people", &bob, None).await.json();
+    let names: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"ovidiu") && names.contains(&"bob"), "{v}");
+    let bob_id = t.call("GET", "/auth/me", &bob, None).await.json()["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = t
+        .call(
+            "GET",
+            &format!("/v1/admin/users/{bob_id}/sessions"),
+            &owner,
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        t.call(
+            "GET",
+            &format!("/v1/admin/users/{bob_id}/sessions"),
+            &bob,
+            None
+        )
+        .await
+        .status,
+        403
+    );
+    let r = t
+        .call(
+            "DELETE",
+            &format!("/v1/admin/users/{bob_id}/sessions"),
+            &owner,
+            None,
+        )
+        .await;
+    assert_eq!(r.json()["ended"], 1);
+    assert_eq!(t.call("GET", "/auth/me", &bob, None).await.status, 401);
+
+    // A library's storage, and a rescan.
+    let lib = t.libraries(&owner).await[0].clone();
+    let v = t
+        .call(
+            "GET",
+            &format!("/v1/admin/libraries/{lib}/storage"),
+            &owner,
+            None,
+        )
+        .await
+        .json();
+    assert!(
+        v["byKind"].is_array() && v["byYear"].is_array() && v["trash"]["files"].is_number(),
+        "{v}"
+    );
+    assert_eq!(
+        t.call(
+            "POST",
+            &format!("/v1/admin/libraries/{lib}/rescan"),
+            &owner,
+            Some(json!({}))
+        )
+        .await
+        .status,
+        202
+    );
+
+    // Backups: made now, listed, downloaded by the owner.
+    let r = t
+        .call("POST", "/v1/admin/backups", &owner, Some(json!({})))
+        .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let name = r.json()["name"].as_str().unwrap().to_string();
+    let v = t
+        .call("GET", "/v1/admin/backups", &owner, None)
+        .await
+        .json();
+    assert_eq!(v["items"][0]["name"], name);
+    let r = t
+        .call("GET", &format!("/v1/admin/backups/{name}"), &owner, None)
+        .await;
+    assert_eq!(r.status, 200);
+    assert!(r.body.starts_with(b"SQLite format 3"));
+    assert_eq!(
+        t.call("GET", "/v1/admin/backups/..%2Fstate.db", &owner, None)
+            .await
+            .status,
+        404
+    );
+}

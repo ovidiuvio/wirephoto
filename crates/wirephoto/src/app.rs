@@ -308,14 +308,86 @@ impl App {
         } else {
             None
         };
-        let metas = self.lib_meta.read();
-        Ok(crate::principal::Principal::new(
-            &metas,
-            &self.library_ids(),
-            key,
-            user,
-            owner.as_ref(),
-        ))
+        let mut p = {
+            let metas = self.lib_meta.read();
+            crate::principal::Principal::new(&metas, &self.library_ids(), key, user, owner.as_ref())
+        };
+        if p.upload_only().is_none() && p.key.as_ref().is_none_or(|k| k.libraries.is_none()) {
+            p.smart = self.smart_reach(&p)?;
+        }
+        Ok(p)
+    }
+
+    /// The smart albums shared with `p`'s person, compiled as their owners see them (docs/proposal.md, 7.2:
+    /// through a share a smart album shows what its owner may read, intersected with its rules).
+    fn smart_reach(
+        &self,
+        p: &crate::principal::Principal,
+    ) -> anyhow::Result<Vec<crate::principal::SmartReach>> {
+        let Some(me) = p.person.id.clone() else {
+            return Ok(vec![]);
+        };
+        let now = crate::util::now_secs();
+        let shared: Vec<(String, String, String)> = self.state.read(|c| {
+            let mut st = c.prepare(
+                "SELECT DISTINCT col.id, col.owner, COALESCE(col.rules, '') FROM share_members m
+                 JOIN shares s ON s.id = m.share
+                 JOIN collections col ON (col.id = s.target OR col.parent = s.target)
+                      AND col.kind = 'smart' AND col.trashed_at IS NULL
+                 WHERE m.user = ? AND s.revoked IS NULL AND (s.expires IS NULL OR s.expires > ?)",
+            )?;
+            let rows = st
+                .query_map(rusqlite::params![me, now], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(rows)
+        })?;
+        let mut out = Vec::new();
+        for (_, owner, rules) in shared {
+            let owner = if owner.is_empty() {
+                crate::accounts::owner(&self.state)?
+            } else {
+                crate::accounts::by_id(&self.state, &owner)?
+            };
+            let Some(owner) = owner.filter(|u| !u.disabled) else {
+                continue;
+            };
+            // The owner as they are, without smart albums of their own (no recursion).
+            let op = {
+                let metas = self.lib_meta.read();
+                crate::principal::Principal::new(
+                    &metas,
+                    &self.library_ids(),
+                    None,
+                    Some(owner),
+                    None,
+                )
+            };
+            let libs = op.readable();
+            if libs.is_empty() {
+                continue;
+            }
+            let Ok(terms) = crate::search::parse(&rules) else {
+                continue;
+            };
+            let Ok(f) = crate::search::compile(self, &op, &terms, &libs) else {
+                continue;
+            };
+            let mut wh = vec![
+                format!("e.library IN ({})", vec!["?"; libs.len()].join(",")),
+                "e.trashed_at IS NULL AND e.missing = 0".to_string(),
+            ];
+            let mut args: Vec<rusqlite::types::Value> =
+                libs.into_iter().map(rusqlite::types::Value::Text).collect();
+            wh.extend(f.wh);
+            args.extend(f.args);
+            out.push(crate::principal::SmartReach {
+                sql: wh.join(" AND "),
+                args,
+            });
+        }
+        Ok(out)
     }
 
     /// Runs a write transaction, then tells change listeners and background work about it.

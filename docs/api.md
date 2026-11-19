@@ -545,6 +545,8 @@ signed for the person (`sig=u.…`) and stop working when they change their pass
 | `GET /auth/state` | `{ui, setup, secure}`: whether the UI is on, the server needs its owner, the connection is HTTPS |
 | `POST /auth/setup` | `{code, name, password}`: the owner, once, with the code printed in the server's log |
 | `POST /auth/login` · `/auth/logout` | Sign in (throttled per address) · out |
+| `GET /auth/sessions` · `DELETE /auth/sessions/{id}` · `POST /auth/sessions/end-others` | One's own sign-ins (`{id, created, lastSeen, agent, address, current}`); sign one out; sign out everywhere else |
+| `GET /v1/people` | Everyone with an account (`{id, name, display}`), for choosing whom to share with |
 | `GET, PATCH /auth/me` | Who is signed in, their usage and upload folder · change name, password, upload folder |
 | `GET, POST /auth/invite/{token}` | Who an invitation is for · accept it with a password |
 | `GET, POST /v1/keys` · `DELETE /v1/keys/{id}` | The caller's own keys. `{name, scope, scopes?, libraries?, origin?, albumFolders?, expires?, uploadTo?}`; the token is shown once. With `uploadTo` (a folder its maker may write) the key is **upload-only**: it reads nothing, writes new files into that folder only (`PUT …/children`, tus), and is answered `{"stored": "created"\|"existed"}` without the entry, so it cannot learn what the server holds |
@@ -645,7 +647,7 @@ caller's sets and albums (`virtual: true`). An album's children are the real ent
 ## 14. Shares
 
 A share gives a collection or a folder to **people** (members with a role: `viewer`, `contributor` who may add,
-`editor` who may also rename and reorder; albums and sets only) and/or by **link**.
+`editor` who may also rename and reorder; albums, smart albums and sets) and/or by **link**.
 
 | | |
 |---|---|
@@ -684,6 +686,9 @@ share still reaches the item; a new password or link retires every URL handed ou
 | `GET, POST /v1/admin/users` · `PATCH, DELETE /v1/admin/users/{id}` · `POST …/{id}/invite` | People: `{name, display?, role?, password?, quota?}` (no password: an invitation link); `DELETE ?handTo=` hands their library on |
 | `GET, POST /v1/admin/libraries` · `PATCH, DELETE /v1/admin/libraries/{id}` | Libraries: add (`{id, name, path, owner?, visibility?, …}`), change, detach (files stay) |
 | `GET /v1/admin/folders?path=` | Folders the server can see, for the library picker |
+| `GET /v1/admin/libraries/{id}/storage` · `POST …/rescan` | Files and bytes by kind and year, the largest folders (not for someone else's private library), the trash; read the library's folders again (`202`) |
+| `GET, DELETE /v1/admin/users/{id}/sessions` | Someone's sign-ins; sign them out everywhere |
+| `GET, POST /v1/admin/backups` · `GET …/{name}` | `state.db` backups (one a night, 14 kept); make one now; download one (the owner's own session only: it holds every password hash and the server's secret) |
 | `GET /v1/admin/usage` | Everyone's and every library's usage against its quota |
 | `GET /v1/admin/audit` | The audit trail, paged and filtered |
 | `GET, PATCH /v1/admin/settings` | Every setting: `{key, value, default, source: default\|ui\|toml, applies: live\|restart\|file-only, kind, choices, help, pending}`; `PATCH {key: value\|null}` |

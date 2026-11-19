@@ -107,6 +107,19 @@ pub fn load(c: &rusqlite::Connection, key: &Principal, id: &str) -> ApiResult<En
         {
             return Ok(row);
         }
+        // Or a smart album shared with them matches it, as its owner sees it.
+        for sm in &key.smart {
+            let mut args = vec![rusqlite::types::Value::Text(row.id.clone())];
+            args.extend(sm.args.iter().cloned());
+            let hit = rusqlite::OptionalExtension::optional(c.query_row(
+                &format!("SELECT 1 FROM entries e WHERE e.id = ? AND {}", sm.sql),
+                rusqlite::params_from_iter(args.iter()),
+                |_| Ok(()),
+            ))?;
+            if hit.is_some() {
+                return Ok(row);
+            }
+        }
         return Err(ApiError::not_found());
     }
     Ok(row)

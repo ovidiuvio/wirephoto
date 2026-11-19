@@ -705,3 +705,59 @@ async fn a_folder_link_without_a_password_unfurls() {
         .await;
     assert_eq!(s, 403);
 }
+
+#[tokio::test]
+async fn a_smart_album_shared_with_a_person_reaches_its_matches_only() {
+    let t = setup().await;
+    let (a, b, c) = (t.id("a.jpg"), t.id("b.jpg"), t.id("c.jpg"));
+    t.ok(
+        "POST",
+        "/v1/annotations",
+        json!({"ids": [a, c], "set": {"rating": 5}}),
+    )
+    .await;
+    let smart = t
+        .ok(
+            "POST",
+            "/v1/collections",
+            json!({"kind": "smart", "name": "Best", "rules": "rating:5"}),
+        )
+        .await;
+    let smart = smart["id"].as_str().unwrap().to_string();
+    t.ok(
+        "POST",
+        "/v1/shares",
+        json!({"target": smart, "members": [{"user": "bob", "role": "viewer"}]}),
+    )
+    .await;
+    let v = t
+        .get_as(&t.bob, &format!("/v1/collections/{smart}/items?sort=name"))
+        .await;
+    assert_eq!(names(&v), ["a.jpg", "c.jpg"]);
+    t.get_as(&t.bob, &format!("/v1/entries/{a}")).await;
+    let (s, _) = t
+        .call("GET", &format!("/v1/entries/{b}"), &t.bob, None)
+        .await;
+    assert_eq!(s, 404, "not a match: not reached");
+    // Bob cannot widen it: the rules are Ana's.
+    let (s, _) = t
+        .call(
+            "PATCH",
+            &format!("/v1/collections/{smart}"),
+            &t.bob,
+            Some(json!({"rules": "kind:image"})),
+        )
+        .await;
+    assert_eq!(s, 403);
+    // A match that stops matching is out of reach again.
+    t.ok(
+        "PATCH",
+        &format!("/v1/entries/{c}/annotations"),
+        json!({"rating": 1}),
+    )
+    .await;
+    let (s, _) = t
+        .call("GET", &format!("/v1/entries/{c}"), &t.bob, None)
+        .await;
+    assert_eq!(s, 404);
+}
