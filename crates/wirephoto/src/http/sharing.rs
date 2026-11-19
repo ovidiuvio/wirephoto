@@ -524,19 +524,21 @@ pub async fn guest_content(
 ) -> ApiResult<Response> {
     let a = app.clone();
     let sg = q.sig.clone();
+    let ranged = headers.contains_key(header::RANGE);
     let row = run(move || {
         let o = open(&a, &token)?;
         if !o.share.allows("originals") {
             return Err(ApiError::forbidden("this link shows previews only"));
         }
         let row = item(&a, &o, &si, sg.as_deref())?;
-        if !headers.contains_key(header::RANGE) {
+        if !ranged {
             shares::count(&a, &o.share.id, "download");
         }
         Ok(row)
     })
     .await?;
-    let mut r = super::bytes::send_content(&app, &row, &HeaderMap::new()).await?;
+    // Ranges pass through, so a shared video can be scrubbed.
+    let mut r = super::bytes::send_content(&app, &row, &headers).await?;
     let name = percent_encoding::utf8_percent_encode(&row.name, percent_encoding::NON_ALPHANUMERIC)
         .to_string();
     if let Ok(v) = HeaderValue::from_str(&format!("inline; filename*=UTF-8''{name}")) {

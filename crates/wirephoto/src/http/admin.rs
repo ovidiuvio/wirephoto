@@ -99,6 +99,8 @@ pub struct KeyJson {
     last_used: Option<i64>,
     disabled: bool,
     album_folders: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upload_to: Option<String>,
 }
 
 fn key_json(k: KeyRow, names: &std::collections::HashMap<String, String>) -> KeyJson {
@@ -116,6 +118,7 @@ fn key_json(k: KeyRow, names: &std::collections::HashMap<String, String>) -> Key
         last_used: k.last_used,
         disabled: k.disabled,
         album_folders: k.folders,
+        upload_to: k.upload_to,
     }
 }
 
@@ -189,6 +192,9 @@ pub struct CreateKey {
     /// Admins only: whose key it is (default: the caller).
     #[serde(default)]
     owner: Option<String>,
+    /// An upload-only key: the one folder it writes into (it reads nothing).
+    #[serde(default)]
+    upload_to: Option<String>,
 }
 
 const GRANTS: &[&str] = &["annotate", "share", "upload", "admin:read", "admin"];
@@ -245,15 +251,37 @@ async fn create_key(
             }
         }
     }
+    let mut scopes = req.scopes;
+    let mut scope = req.scope.or(Some(Scope::Read));
+    if let Some(folder) = &req.upload_to {
+        // Upload-only: read scope with the upload grant; the caller must be able to write the folder.
+        let (a, pp, f) = (app.clone(), p.clone(), folder.clone());
+        blocking(move || {
+            let row = a.db.read(|c| Ok(super::entries::load(c, &pp, &f)))?;
+            Ok(row.map_err(anyhow::Error::from).and_then(|row| {
+                if row.kind != wirephoto_api::Kind::Folder {
+                    anyhow::bail!(ApiError::invalid("uploadTo is a folder"));
+                }
+                crate::write::writable(&a, &pp, &row).map_err(anyhow::Error::from)?;
+                Ok(())
+            }))
+        })
+        .await??;
+        if !scopes.iter().any(|s| s == "upload") {
+            scopes.push("upload".into());
+        }
+        scope = Some(Scope::Read);
+    }
     let a = app.clone();
     let nk = NewKey {
-        scope: req.scope.or(Some(Scope::Read)),
+        scope,
         libraries: req.libraries,
         origin,
         owner: Some(owner),
-        scopes: req.scopes,
+        scopes,
         expires: req.expires,
         folders: req.album_folders,
+        upload_to: req.upload_to,
     };
     let nm = name.clone();
     let (k, token) = blocking(move || {

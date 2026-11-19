@@ -233,6 +233,12 @@ impl Principal {
             },
         };
         let mut access = HashMap::new();
+        // An upload-only key reads nothing (its uploads go through `write::acting`).
+        let libraries: &[String] = if key.as_ref().is_some_and(|k| k.upload_only().is_some()) {
+            &[]
+        } else {
+            libraries
+        };
         for lib in libraries {
             let meta = metas
                 .get(lib)
@@ -322,6 +328,11 @@ impl Principal {
     /// The server's owner, signed in (not through a key): the only one who may empty the trash.
     pub fn owner_session(&self) -> bool {
         self.key.is_none() && self.user.as_ref().is_some_and(|u| u.role == Role::Owner)
+    }
+
+    /// An upload-only key's folder.
+    pub fn upload_only(&self) -> Option<&str> {
+        self.key.as_ref().and_then(|k| k.upload_only())
     }
 
     /// Albums shown as folders (a key that opted in).
@@ -438,6 +449,7 @@ mod tests {
             expires: None,
             disabled: false,
             folders: false,
+            upload_to: None,
         };
         // A member's write key: write their own, read the shared one.
         let k = Principal::new(

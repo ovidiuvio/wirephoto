@@ -272,6 +272,16 @@ pub async fn put_child(
     if !fsx::valid_name(&name) {
         return Err(ApiError::invalid("not a valid file name"));
     }
+    if key.upload_only().is_some() {
+        let a = app.clone();
+        let k = key.clone();
+        let (parent, writer) = tokio::task::spawn_blocking(move || -> ApiResult<_> {
+            Ok((upload_folder_of(&a, &k, &folder)?, acting(&a, &k)?))
+        })
+        .await??;
+        let r = save_new(app, writer, info.map(|i| i.0), parent, name, headers, body).await?;
+        return Ok(stored_only(r));
+    }
     let a = app.clone();
     let k = key.clone();
     if crate::http::albumfolders::is_virtual(&folder) {
@@ -301,6 +311,56 @@ pub async fn put_child(
     let parent =
         tokio::task::spawn_blocking(move || a.db.read(|c| Ok(load(c, &k, &folder)))).await???;
     save_new(app, key, info.map(|i| i.0), parent, name, headers, body).await
+}
+
+/// Who an upload is written as: the caller, or for an upload-only key its owner (who may write the folder), still
+/// named and counted as the key.
+pub(crate) fn acting(
+    app: &App,
+    p: &crate::principal::Principal,
+) -> ApiResult<crate::principal::Principal> {
+    if p.upload_only().is_none() {
+        return Ok(p.clone());
+    }
+    let owner = match &p.user {
+        Some(u) => crate::accounts::by_id(&app.state, &u.id)?,
+        None => crate::accounts::owner(&app.state)?,
+    }
+    .filter(|u| !u.disabled)
+    .ok_or_else(|| ApiError::forbidden("the key's owner is gone"))?;
+    let mut w = app.principal(None, Some(owner))?;
+    w.id = p.id.clone();
+    w.name = p.name.clone();
+    Ok(w)
+}
+
+/// An upload-only key's folder, when `folder` is it; not found otherwise (it may not know of anything else).
+pub(crate) fn upload_folder_of(
+    app: &App,
+    p: &crate::principal::Principal,
+    folder: &str,
+) -> ApiResult<EntryRow> {
+    if p.upload_only() != Some(folder) {
+        return Err(ApiError::not_found());
+    }
+    let row = app
+        .db
+        .read(|c| Ok(db::entry_by_id(c, folder)?))?
+        .ok_or_else(|| ApiError::not_found().detail("the key's folder is gone"))?;
+    if row.kind != Kind::Folder || row.is_trashed() {
+        return Err(ApiError::not_found().detail("the key's folder is gone"));
+    }
+    Ok(row)
+}
+
+/// What an upload-only key is told: whether its file was stored or was already there, and nothing about it.
+pub(crate) fn stored_only(r: Response) -> Response {
+    let created = r.status() == StatusCode::CREATED;
+    let mut out =
+        axum::Json(serde_json::json!({"stored": if created { "created" } else { "existed" }}))
+            .into_response();
+    *out.status_mut() = r.status();
+    out
 }
 
 /// The entry a `PUT` stored (or found), carried on its response for whoever called it in-process.

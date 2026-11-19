@@ -38,9 +38,19 @@ pub struct KeyRow {
     pub disabled: bool,
     /// Albums shown as folders to this key (docs/proposal.md, 6.4).
     pub folders: bool,
+    /// The one folder an upload-only key writes into.
+    pub upload_to: Option<String>,
 }
 
 impl KeyRow {
+    /// An upload-only key's folder: a `read` key with the `upload` grant and a folder. It reads nothing and
+    /// writes new files into that folder only (docs/proposal.md, 7.2).
+    pub fn upload_only(&self) -> Option<&str> {
+        (self.scope == Scope::Read && self.has("upload"))
+            .then_some(self.upload_to.as_deref())
+            .flatten()
+    }
+
     pub fn may_use(&self, library: &str) -> bool {
         self.libraries
             .as_ref()
@@ -95,10 +105,11 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<KeyRow> {
         expires: r.get(9)?,
         disabled: r.get::<_, i64>(10)? != 0,
         folders: r.get::<_, i64>(11)? != 0,
+        upload_to: r.get(12)?,
     })
 }
 
-const COLS: &str = "id, name, scope, libraries, origin, created, last_used, owner, scopes, expires, disabled, folders";
+const COLS: &str = "id, name, scope, libraries, origin, created, last_used, owner, scopes, expires, disabled, folders, upload_to";
 
 /// "https://Lith.example.com/" -> "https://lith.example.com": the form browsers send in `Origin`.
 pub fn normalize_origin(o: &str) -> Option<String> {
@@ -127,6 +138,7 @@ pub struct NewKey {
     pub scopes: Vec<String>,
     pub expires: Option<i64>,
     pub folders: bool,
+    pub upload_to: Option<String>,
 }
 
 impl Keys {
@@ -173,8 +185,8 @@ impl Keys {
         let scopes = k.scopes.join(",");
         state.write(|t| {
             t.execute(
-                "INSERT INTO keys (id, name, owner, hash, scope, scopes, libraries, origin, created, expires, folders)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO keys (id, name, owner, hash, scope, scopes, libraries, origin, created, expires, folders, upload_to)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     id,
                     name,
@@ -186,7 +198,8 @@ impl Keys {
                     k.origin,
                     created,
                     k.expires,
-                    k.folders as i64
+                    k.folders as i64,
+                    k.upload_to
                 ],
             )?;
             Ok(())
@@ -205,6 +218,7 @@ impl Keys {
                 expires: k.expires,
                 disabled: false,
                 folders: k.folders,
+                upload_to: k.upload_to,
             },
             token,
         ))

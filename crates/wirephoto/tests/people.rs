@@ -626,3 +626,47 @@ async fn libraries_are_added_and_detached_while_running() {
         .await;
     assert_eq!(r.status, 403);
 }
+
+#[tokio::test]
+async fn an_upload_only_key_is_made_for_a_folder_its_maker_may_write() {
+    let t = setup().await;
+    let owner = t.owner().await;
+    let lib = t.libraries(&owner).await[0].clone();
+    let root = t
+        .call("GET", &format!("/v1/libraries/{lib}"), &owner, None)
+        .await
+        .json()["root"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = t
+        .call(
+            "POST",
+            "/v1/keys",
+            &owner,
+            Some(json!({"name": "phone", "scope": "write", "uploadTo": root})),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let k = &r.json()["key"];
+    assert_eq!(k["scope"], "read", "upload-only keys read nothing");
+    assert_eq!(k["uploadTo"], root);
+    assert!(
+        k["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "upload")
+    );
+    // A member who may only read that library cannot point a key at it.
+    let bob = t.member(&owner, "bob").await;
+    let r = t
+        .call(
+            "POST",
+            "/v1/keys",
+            &bob,
+            Some(json!({"name": "bobs-phone", "uploadTo": root})),
+        )
+        .await;
+    assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
+}

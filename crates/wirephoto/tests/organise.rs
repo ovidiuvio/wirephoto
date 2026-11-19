@@ -229,6 +229,11 @@ impl T {
     async fn get(&self, uri: &str) -> Value {
         self.get_as(&self.key, uri).await
     }
+    async fn ok_as(&self, key: &str, method: &str, uri: &str, body: Value) -> Value {
+        let (s, v) = self.call(method, uri, key, Some(body)).await;
+        assert!(s.is_success(), "{method} {uri}: {s} {v}");
+        v
+    }
     async fn ok(&self, method: &str, uri: &str, body: Value) -> Value {
         let (s, v) = self.call(method, uri, &self.key, Some(body)).await;
         assert!(s.is_success(), "{method} {uri}: {s} {v}");
@@ -1059,4 +1064,112 @@ async fn album_and_rating_changes_come_to_those_who_ask_and_may_see() {
         .call("GET", "/v1/changes?topics=photos", &t.key, None)
         .await;
     assert_eq!(s, 400);
+}
+
+#[tokio::test]
+async fn an_upload_only_key_writes_into_its_folder_and_learns_nothing() {
+    let t = setup().await;
+    let porto = t.get("/v1/entries?library=lib_nas&path=/2026/Porto").await["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // As the UI's "Phone uploader" makes it (keys are made from a session: here, directly).
+    let ana = accounts::by_name(&t.app.state, "ana").unwrap().unwrap();
+    let (_, phone) = Keys::create_with(
+        &t.app.state,
+        "phone",
+        NewKey {
+            scope: Some(Scope::Read),
+            owner: Some(ana.id),
+            scopes: vec!["upload".into()],
+            upload_to: Some(porto.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // It reads nothing.
+    assert!(
+        t.get_as(&phone, "/v1/libraries")
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for uri in [
+        format!("/v1/entries/{}", t.id("a.jpg")),
+        format!("/v1/entries?parent={porto}"),
+    ] {
+        let (s, _) = t.call("GET", &uri, &phone, None).await;
+        assert_eq!(s, 404, "{uri}");
+    }
+    let v = t
+        .ok_as(&phone, "POST", "/v1/uploads/target", json!({}))
+        .await;
+    assert_eq!(v["folder"], porto);
+    assert!(v.get("path").is_none());
+    // It stores, and is told only that.
+    let put = |name: &str, folder: &str, bytes: Vec<u8>| {
+        Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/entries/{folder}/children/{name}"))
+            .header(header::AUTHORIZATION, format!("Bearer {phone}"))
+            .body(Body::from(bytes))
+            .unwrap()
+    };
+    let bytes = jpeg_taken(40, 30, [5, 6, 7], "2026:11:01 08:00:00");
+    for (want, status) in [("created", 201), ("existed", 200)] {
+        let r = t
+            .router
+            .clone()
+            .oneshot(put("p.jpg", &porto, bytes.clone()))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), status);
+        assert!(r.headers().get(header::LOCATION).is_none());
+        let v: Value =
+            serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(v, json!({"stored": want}));
+    }
+    // The owner sees it, stored as the key.
+    let v = t
+        .get(&format!("/v1/entries?parent={porto}&sort=name"))
+        .await;
+    assert_eq!(names(&v), ["c.jpg", "p.jpg"]);
+    // Anywhere else is not found.
+    let r = t
+        .router
+        .clone()
+        .oneshot(put("q.jpg", &t.id("Lisbon"), bytes.clone()))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    // tus too: the outcome names no entry.
+    let b64 = |s: &str| {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(s)
+    };
+    let other = jpeg_taken(40, 30, [9, 9, 9], "2026:11:01 09:00:00");
+    let r = t
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/tus")
+                .header(header::AUTHORIZATION, format!("Bearer {phone}"))
+                .header("tus-resumable", "1.0.0")
+                .header("upload-length", other.len())
+                .header(
+                    "upload-metadata",
+                    format!("parent {},filename {}", b64(&porto), b64("t.jpg")),
+                )
+                .header(header::CONTENT_TYPE, "application/offset+octet-stream")
+                .body(Body::from(other))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    assert_eq!(r.headers()["wirephoto-stored"], "created");
+    assert!(r.headers().get("wirephoto-entry").is_none());
 }

@@ -183,6 +183,10 @@ pub async fn upload_target(
     Caller(p): Caller,
     Json(q): Json<TargetQuery>,
 ) -> ApiResult<Json<J>> {
+    if let Some(f) = p.upload_only() {
+        // Its one folder, and nothing about it.
+        return Ok(Json(json!({"folder": f})));
+    }
     let a = app.clone();
     let row = tokio::task::spawn_blocking(move || -> ApiResult<db::EntryRow> {
         if let Some(c) = q.collection {

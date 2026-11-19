@@ -547,7 +547,7 @@ signed for the person (`sig=u.…`) and stop working when they change their pass
 | `POST /auth/login` · `/auth/logout` | Sign in (throttled per address) · out |
 | `GET, PATCH /auth/me` | Who is signed in, their usage and upload folder · change name, password, upload folder |
 | `GET, POST /auth/invite/{token}` | Who an invitation is for · accept it with a password |
-| `GET, POST /v1/keys` · `DELETE /v1/keys/{id}` | The caller's own keys. `{name, scope, scopes?, libraries?, origin?, folders?, expires?}`; the token is shown once |
+| `GET, POST /v1/keys` · `DELETE /v1/keys/{id}` | The caller's own keys. `{name, scope, scopes?, libraries?, origin?, albumFolders?, expires?, uploadTo?}`; the token is shown once. With `uploadTo` (a folder its maker may write) the key is **upload-only**: it reads nothing, writes new files into that folder only (`PUT …/children`, tus), and is answered `{"stored": "created"\|"existed"}` without the entry, so it cannot learn what the server holds |
 | `GET, PUT /v1/libraries/{id}/access` | `{visibility: everyone\|people\|private, everyoneAccess, people: [{user, access}]}`, for the library's owner and admins |
 | `POST /v1/uploads/target` | `{folder?}` or `{collection?}` or `{}` → `{folder, library, path}`: where an upload lands, made if needed (`Uploads/<date>` in the person's own library by default) |
 

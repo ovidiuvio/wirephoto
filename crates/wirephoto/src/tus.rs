@@ -296,8 +296,16 @@ fn hash_file(lib: &Library, rel: &str) -> std::io::Result<[u8; 32]> {
 }
 
 /// The headers that say where a finished upload went.
-fn outcome_headers(r: &mut Response, entry: &str, name: &str, created: bool) {
+/// Where a finished upload went. An upload-only key is told only whether it was stored (`hide`).
+fn outcome_headers(r: &mut Response, entry: &str, name: &str, created: bool, hide: bool) {
     let h = r.headers_mut();
+    if hide {
+        h.insert(
+            HeaderName::from_static("wirephoto-stored"),
+            HeaderValue::from_static(if created { "created" } else { "existed" }),
+        );
+        return;
+    }
     h.insert(
         HeaderName::from_static("wirephoto-entry"),
         HeaderValue::from_str(entry).unwrap_or(HeaderValue::from_static("")),
@@ -324,6 +332,11 @@ async fn finish(
     lib: &Arc<Library>,
 ) -> ApiResult<(String, String, bool)> {
     let started = std::time::Instant::now();
+    let actor = {
+        let (a, k) = (app.clone(), key.clone());
+        blocking(move || crate::write::acting(&a, &k)).await?
+    };
+    let key = &actor;
     let (a, k, uu, l) = (app.clone(), key.clone(), u.clone(), lib.clone());
     let (parent, sha) = blocking(move || {
         let rel = staging(&uu.id);
@@ -500,7 +513,10 @@ pub async fn create(
     let album = meta.get("collection").cloned();
     let (u, lib) = blocking(move || {
         // Into an album: its landing folder (an album shown as a folder, or `collection` in the metadata).
-        let (parent, album) = if crate::http::albumfolders::is_virtual(&parent_id) {
+        let upload_only = k.upload_only().is_some();
+        let (parent, album) = if upload_only {
+            (crate::write::upload_folder_of(&a, &k, &parent_id)?, None)
+        } else if crate::http::albumfolders::is_virtual(&parent_id) {
             let (row, c) = crate::http::albumfolders::upload_parent(&a, &k, &parent_id)?;
             (row, Some(c.id))
         } else {
@@ -513,6 +529,8 @@ pub async fn create(
         if parent.kind != Kind::Folder || parent.is_trashed() {
             return Err(ApiError::invalid("parent is not a folder"));
         }
+        // An upload-only key writes as its owner (still named and counted as the key).
+        let k = crate::write::acting(&a, &k)?;
         let lib = writable(&a, &k, &parent)?;
         folder_on_disk(&a, &lib, &parent)?;
         // Room for the whole upload, before its first byte (docs/proposal.md, 6.14); from now on its bytes count
@@ -571,7 +589,7 @@ pub async fn create(
             ..u.clone()
         };
         let (eid, ename, created) = finish(&app, &key, info.map(|i| i.0), &u, &lib).await?;
-        outcome_headers(&mut r, &eid, &ename, created);
+        outcome_headers(&mut r, &eid, &ename, created, key.upload_only().is_some());
     }
     let h = r.headers_mut();
     h.insert(
@@ -655,7 +673,7 @@ pub async fn patch(
             ..u.clone()
         };
         let (eid, ename, created) = finish(&app, &key, info.map(|i| i.0), &u, &lib).await?;
-        outcome_headers(&mut r, &eid, &ename, created);
+        outcome_headers(&mut r, &eid, &ename, created, key.upload_only().is_some());
     }
     let h = r.headers_mut();
     h.insert("upload-offset", offset.into());
@@ -695,6 +713,16 @@ pub async fn outcome(
         let eid = u
             .entry
             .ok_or_else(|| ApiError::not_found().detail("the upload is not finished"))?;
+        if key.upload_only().is_some() {
+            let stored = if u.created_entry {
+                "created"
+            } else {
+                "existed"
+            };
+            let mut r = Json(serde_json::json!({"stored": stored})).into_response();
+            outcome_headers(&mut r, &eid, "", u.created_entry, true);
+            return Ok(r);
+        }
         let row = app.db.read(|c| Ok(load(c, &key, &eid)))??;
         // A crash between storing and joining the album: joined now (adding is idempotent).
         if let Some(col) = &u.collection {
@@ -703,7 +731,7 @@ pub async fn outcome(
         let entry = app.db.read(|c| Ok(to_api(&app, c, &row, &key)?))?;
         let mut r =
             Json(serde_json::json!({"entry": entry, "created": u.created_entry})).into_response();
-        outcome_headers(&mut r, &row.id, &row.name, u.created_entry);
+        outcome_headers(&mut r, &row.id, &row.name, u.created_entry, false);
         Ok(r)
     })
     .await
