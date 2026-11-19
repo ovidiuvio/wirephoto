@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// What apps reach the server at; informational (URLs in responses are relative).
@@ -36,10 +36,13 @@ pub struct Config {
     pub admin: AdminConfig,
     #[serde(default)]
     pub users: UsersConfig,
+    /// Settings `wirephoto.toml` sets (dotted keys): the UI shows them locked (docs/proposal.md, 8.1).
+    #[serde(skip)]
+    pub file_keys: std::collections::BTreeSet<String>,
 }
 
 /// How the server is reached (docs/proposal.md, 7.3).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpConfig {
     /// Reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: behind one, every request
@@ -54,7 +57,7 @@ pub struct HttpConfig {
 }
 
 /// The web UI (docs/proposal-ui.md).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiConfig {
     /// Serve the web UI at `/` and accept sign-ins. Off: the API only, as before.
@@ -69,7 +72,7 @@ impl Default for UiConfig {
 }
 
 /// Managing the server over HTTP (`/v1/admin`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminConfig {
     /// Off: `/v1/admin` answers 404, and keys and settings are managed with the command and this file only.
@@ -95,7 +98,7 @@ impl Default for AdminConfig {
 }
 
 /// People's own libraries and storage (docs/proposal.md, 6.12 and 6.14).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsersConfig {
     /// Where personal libraries go: `<personal_root>/<name>`, made on a person's first upload. None: no personal
@@ -108,7 +111,7 @@ pub struct UsersConfig {
 }
 
 /// Background work: reading files, making previews, hashing.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackgroundConfig {
     /// Requests come first: background work pauses while the API is in use and resumes once it has had no
@@ -130,7 +133,7 @@ fn default_yield_seconds() -> u64 {
 }
 
 /// Logging and the audit trail.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogConfig {
     /// Also write the log to `<data>/logs/wirephoto.log.<date>`, a file a day (it survives a recreated
@@ -169,7 +172,7 @@ fn default_audit_days() -> u32 {
 }
 
 /// The decode workers (design.md, Architecture).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecodeConfig {
     /// Previews rendered at once; 0: one per CPU.
@@ -195,7 +198,7 @@ pub struct DecodeConfig {
     pub heic: HeicMode,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GpuMode {
     #[serde(alias = "auto")]
@@ -204,7 +207,7 @@ pub enum GpuMode {
     Off,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HeicMode {
     #[default]
@@ -212,7 +215,7 @@ pub enum HeicMode {
     Libheif,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tls {
     pub cert: PathBuf,
@@ -248,7 +251,7 @@ pub enum WatchMode {
     Poll,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CacheConfig {
     /// Preview cache budget on disk, all sizes together, e.g. "50GB".
@@ -309,7 +312,7 @@ pub fn default_ignore() -> Vec<String> {
 }
 
 fn de_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    #[derive(Deserialize)]
+    #[derive(Deserialize, Serialize)]
     #[serde(untagged)]
     enum Raw {
         N(u64),
@@ -344,12 +347,40 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     Ok((n * mul as f64) as u64)
 }
 
+/// The dotted keys a TOML file sets (`http.origins`), its `[[library]]` blocks aside.
+pub fn file_keys(raw: &toml::Table) -> std::collections::BTreeSet<String> {
+    fn walk(prefix: &str, t: &toml::Table, out: &mut std::collections::BTreeSet<String>) {
+        for (k, v) in t {
+            if k == "library" {
+                continue;
+            }
+            let key = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            match v {
+                toml::Value::Table(inner) if key != "tls" => walk(&key, inner, out),
+                _ => {
+                    out.insert(key);
+                }
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    walk("", raw, &mut out);
+    out
+}
+
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Config> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let config: Config =
+        let mut config: Config =
             toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        if let Ok(raw) = text.parse::<toml::Table>() {
+            config.file_keys = file_keys(&raw);
+        }
         config.validate()?;
         Ok(config)
     }

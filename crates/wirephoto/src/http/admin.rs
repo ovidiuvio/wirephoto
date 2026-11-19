@@ -28,7 +28,7 @@ fn enabled(app: &App) -> ApiResult<()> {
     }
 }
 
-fn reader(app: &App, p: &Principal) -> ApiResult<()> {
+pub(crate) fn reader(app: &App, p: &Principal) -> ApiResult<()> {
     enabled(app)?;
     if p.admin_read() {
         Ok(())
@@ -37,7 +37,7 @@ fn reader(app: &App, p: &Principal) -> ApiResult<()> {
     }
 }
 
-fn writer(app: &App, p: &Principal) -> ApiResult<()> {
+pub(crate) fn writer(app: &App, p: &Principal) -> ApiResult<()> {
     enabled(app)?;
     if p.admin_write() {
         Ok(())

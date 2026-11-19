@@ -115,7 +115,7 @@ pub async fn create_user(
             role,
             req.password.as_deref(),
         )?;
-        let quota = req.quota.or(a.config.users.default_quota.map(|q| q as i64));
+        let quota = req.quota.or(a.live().users.default_quota.map(|q| q as i64));
         if quota.is_some() {
             a.state.write(|t| {
                 t.execute(

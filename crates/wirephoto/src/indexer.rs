@@ -1168,7 +1168,7 @@ fn log_hash_failure(lib: &str, path: &str, why: &str) {
 }
 
 async fn preview_pass(app: &Arc<App>) -> anyhow::Result<usize> {
-    if !app.config.cache.pregenerate {
+    if !app.live().cache.pregenerate {
         return Ok(0);
     }
     // While the API is in use, one at a time (its workers already yield the CPU to requests'); a full batch
@@ -1700,7 +1700,7 @@ pub async fn upkeep(app: Arc<App>) {
                 if let Err(e) = crate::write::purge_trash(&a) {
                     tracing::warn!("emptying trash: {e:#}");
                 }
-                if let Err(e) = crate::audit::prune(&a, a.config.log.audit_days) {
+                if let Err(e) = crate::audit::prune(&a, a.live().log.audit_days) {
                     tracing::warn!("pruning the audit trail: {e:#}");
                 }
                 match crate::tus::purge(&a) {
@@ -1805,7 +1805,7 @@ pub async fn report(app: Arc<App>) {
     }
     const EVERY: Duration = Duration::from_secs(30);
     let mut last: HashMap<String, (Counts, bool, u64)> = HashMap::new();
-    let pregenerate = app.config.cache.pregenerate;
+    let pregenerate = app.live().cache.pregenerate;
     let started = crate::util::now_secs();
     let mut was_paused: HashSet<String> = HashSet::new();
     // Counting reads the whole library: done again only after an index write (App::writes).

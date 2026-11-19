@@ -388,10 +388,8 @@ pub fn apply(
             "at most {MAX_IDS} entries at once"
         )));
     }
+    // The rows were loaded for `p`: readable, or reached through an album shared with them.
     for r in rows {
-        if !p.may_use(&r.library) {
-            return Err(ApiError::not_found());
-        }
         if change.shared() && !may_annotate(p, &r.library) {
             return Err(ApiError::forbidden(
                 "rating, labels and keywords are shared by everyone who sees the photo: changing them needs write access to its library",

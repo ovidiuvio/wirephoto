@@ -182,7 +182,7 @@ pub async fn add_items(
     Json(b): Json<ItemsBody>,
 ) -> ApiResult<Json<J>> {
     run(move || {
-        let c = collections::editable(&app, &p, &id)?;
+        let c = collections::addable(&app, &p, &id)?;
         let (added, already) = collections::add_items(&app, &p, &c, &b.ids, b.before.as_deref())?;
         Ok(Json(json!({"added": added, "already": already})))
     })

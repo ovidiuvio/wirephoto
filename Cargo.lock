@@ -2908,6 +2908,7 @@ dependencies = [
  "cap-std",
  "chrono",
  "clap",
+ "crc32fast",
  "fast_image_resize",
  "futures",
  "hex",

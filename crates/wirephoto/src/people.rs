@@ -45,7 +45,7 @@ pub fn personal_library(app: &Arc<App>, p: &Principal) -> ApiResult<Option<Arc<L
     {
         return Ok((!lib.is_offline()).then_some(lib));
     }
-    let Some(root) = app.config.users.personal_root.clone() else {
+    let Some(root) = app.live().users.personal_root.clone() else {
         return Ok(None);
     };
     let path = root.join(&u.name);

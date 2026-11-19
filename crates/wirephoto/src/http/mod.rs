@@ -11,6 +11,8 @@ pub mod entries;
 pub mod error;
 pub mod organise;
 pub mod people;
+pub mod server;
+pub mod sharing;
 pub mod ui;
 pub mod views;
 
@@ -61,7 +63,7 @@ async fn server_info(State(app): State<Arc<App>>, MaybeCaller(p): MaybeCaller) -
             annotations: true,
             timeline: true,
             search: true,
-            ..Default::default()
+            shares: true,
         }),
         user: p
             .as_ref()
@@ -256,7 +258,7 @@ async fn access_log(
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip());
-    let (client, via_proxy) = client_ip(&app.config.http.trusted_proxies, peer, req.headers());
+    let (client, via_proxy) = client_ip(&app.live().http.trusted_proxies, peer, req.headers());
     let info = crate::audit::RequestInfo {
         client,
         via_proxy,
@@ -301,7 +303,7 @@ async fn access_log(
         bytes_in,
         ms,
     );
-    if app.config.log.access {
+    if app.live().log.access {
         let size = bytes.map(human_bytes).unwrap_or_else(|| "-".into());
         tracing::info!(
             target: "wirephoto::access",
@@ -490,6 +492,26 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/search/suggest", get(organise::suggest))
         .route("/v1/duplicates", get(organise::duplicates))
         .route("/v1/duplicates/keep", post(organise::keep))
+        // Shares (docs/proposal.md, 6.7): with people, and by link for guests.
+        .route("/v1/shares", get(sharing::list).post(sharing::create))
+        .route(
+            "/v1/shares/{id}",
+            axum::routing::patch(sharing::update).delete(sharing::revoke),
+        )
+        .route("/v1/shared", get(sharing::shared))
+        .route("/s/{token}", get(sharing::guest_page))
+        .route("/v1/s/{token}", get(sharing::guest_info))
+        .route("/v1/s/{token}/unlock", post(sharing::unlock))
+        .route("/v1/s/{token}/items", get(sharing::guest_items))
+        .route(
+            "/v1/s/{token}/items/{si}/preview/{file}",
+            get(sharing::guest_preview),
+        )
+        .route(
+            "/v1/s/{token}/items/{si}/content",
+            get(sharing::guest_content),
+        )
+        .route("/v1/s/{token}/zip", get(sharing::guest_zip))
         .route("/v1/timeline", get(views::timeline))
         .route("/v1/uploads/target", post(views::upload_target))
         .route("/v1/batch", post(batch::post_batch))
@@ -521,6 +543,15 @@ pub fn router(app: Arc<App>) -> Router {
             axum::routing::delete(admin::admin_revoke_key),
         )
         .route("/v1/admin/audit", get(admin::audit_trail))
+        .route(
+            "/v1/admin/settings",
+            get(server::settings).patch(server::update_settings),
+        )
+        .route("/v1/admin/settings/export", get(server::export_settings))
+        .route("/v1/admin/restart", post(server::restart))
+        .route("/v1/admin/pause", post(server::pause))
+        .route("/v1/admin/resume", post(server::resume))
+        .route("/v1/admin/tls", get(server::tls).put(server::put_tls))
         .route(
             "/v1/admin/libraries",
             get(admin::admin_libraries).post(people::add_library),

@@ -85,3 +85,24 @@ pub async fn serve(uri: Uri) -> Response {
     page_headers(&mut r);
     r
 }
+
+/// The UI's page with `head` (Open Graph tags, escaped by the caller) added to its `<head>`: a share link's guest
+/// page, which chat apps unfurl (docs/proposal.md, 6.7).
+pub fn page_with_head(head: &str) -> Response {
+    let html = Dist::get("index.html")
+        .map(|f| String::from_utf8_lossy(&f.data).into_owned())
+        .unwrap_or_else(|| NOT_BUILT.to_string());
+    let html = match html.find("</head>") {
+        Some(i) => format!("{}{head}{}", &html[..i], &html[i..]),
+        None => html,
+    };
+    let mut r = (StatusCode::OK, html).into_response();
+    r.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    page_headers(&mut r);
+    r
+}

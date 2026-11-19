@@ -194,6 +194,42 @@ CREATE TABLE IF NOT EXISTS favourites (
     PRIMARY KEY (user, entry)
 );
 CREATE INDEX IF NOT EXISTS favourites_entry ON favourites(entry);
+
+-- Shares (docs/proposal.md, 6.7 and 7.4): a collection or folder for people with a role, and/or by a link.
+CREATE TABLE IF NOT EXISTS shares (
+    id           TEXT PRIMARY KEY,           -- shr_…
+    target       TEXT NOT NULL,              -- col_… or a folder's ent_…
+    created_by   TEXT NOT NULL,              -- usr_…
+    title        TEXT,                       -- what guests see; NULL: the album's name
+    token_hash   BLOB UNIQUE,                -- links only
+    password     TEXT,                       -- argon2id; NULL: none
+    epoch        INTEGER NOT NULL DEFAULT 0, -- bumped on a new password or link: old URLs stop working
+    expires      INTEGER,
+    allow        TEXT NOT NULL DEFAULT '',   -- comma list: originals, zip, dates, captions
+    max_preview  INTEGER NOT NULL DEFAULT 2560,
+    upload_quota INTEGER,
+    uploaded     INTEGER NOT NULL DEFAULT 0,
+    created      INTEGER NOT NULL,
+    revoked      INTEGER
+);
+CREATE INDEX IF NOT EXISTS shares_target ON shares(target);
+
+CREATE TABLE IF NOT EXISTS share_members (
+    share TEXT NOT NULL,
+    user  TEXT NOT NULL,
+    role  TEXT NOT NULL,                     -- viewer | contributor | editor
+    PRIMARY KEY (share, user)
+);
+CREATE INDEX IF NOT EXISTS share_members_user ON share_members(user);
+
+CREATE TABLE IF NOT EXISTS share_usage (
+    share     TEXT NOT NULL,
+    day       INTEGER NOT NULL,              -- days since 1970
+    views     INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    uploads   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (share, day)
+);
 "#;
 
 /// Opens `state.db` in the data folder, taking over the secret and keys from `index.db` on the first open.

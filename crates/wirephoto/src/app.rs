@@ -181,6 +181,13 @@ pub struct App {
     pub status_cache: parking_lot::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
     /// `/v1/timeline`'s grouped counts, per scope.
     pub timeline_cache: crate::http::views::TimelineCache,
+    /// The settings that apply at once, as changed in the UI since the start (settings.rs); `config` is what the
+    /// server started with.
+    pub live_config: RwLock<Arc<Config>>,
+    /// `POST /v1/admin/restart`: the server stops cleanly and its restart policy starts it again.
+    pub restart: Notify,
+    /// The HTTPS certificate in use, reloaded in place when a new one is uploaded.
+    pub tls: std::sync::OnceLock<axum_server::tls_rustls::RustlsConfig>,
     /// Smart albums' counts (collections.rs).
     pub collection_counts: crate::collections::CountCache,
     /// Library usage for quotas and the UI.
@@ -222,7 +229,7 @@ impl App {
 
     /// Whether the API had a request within the quiet period (`[background] yield_seconds`).
     pub fn api_busy(&self) -> bool {
-        let quiet = self.config.background.yield_seconds as i64 * 1000;
+        let quiet = self.live().background.yield_seconds as i64 * 1000;
         quiet > 0
             && crate::util::now_millis()
                 - self.api_activity.load(std::sync::atomic::Ordering::Relaxed)
@@ -322,6 +329,11 @@ impl App {
     }
 
     /// How many index writes there have been ([`App::writes`]).
+    /// The settings in effect now (those that apply live included).
+    pub fn live(&self) -> Arc<Config> {
+        self.live_config.read().clone()
+    }
+
     pub fn writes(&self) -> u64 {
         self.writes.load(Ordering::Relaxed)
     }

@@ -255,9 +255,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let handle = axum_server::Handle::new();
     {
         let handle = handle.clone();
+        let restart = app.clone();
         tokio::spawn(async move {
-            shutdown_signal().await;
-            tracing::info!("stopping");
+            tokio::select! {
+                _ = shutdown_signal() => tracing::info!("stopping"),
+                // Restart from the UI: stop as for `docker stop`; the restart policy starts it again.
+                _ = restart.restart.notified() => tracing::info!("restarting (asked for in the UI)"),
+            }
             handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
         });
     }
@@ -268,6 +272,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 .with_context(|| {
                     format!("loading {} / {}", tls.cert.display(), tls.key.display())
                 })?;
+            let _ = app.tls.set(rustls.clone());
             tracing::info!(%listen, "serving HTTPS (HTTP/2 and HTTP/1.1)");
             axum_server::bind_rustls(listen, rustls)
                 .handle(handle)

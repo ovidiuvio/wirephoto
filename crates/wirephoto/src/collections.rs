@@ -156,6 +156,23 @@ pub fn may_change_rules(p: &Principal, c: &Col) -> bool {
     p.is_write() && is_mine(p, c)
 }
 
+/// Whose eyes a collection's photos are seen through: the caller's own, or, for a collection shared with them,
+/// its owner's (a share reaches what it names, and only what its owner may read).
+pub fn viewer(app: &App, p: &Principal, c: &Col) -> ApiResult<Principal> {
+    if is_mine(p, c) || manager_reads(p) || shared_role(app, p, c).is_none() {
+        return Ok(p.clone());
+    }
+    let owner = if c.owner.is_empty() {
+        crate::accounts::owner(&app.state)?
+    } else {
+        crate::accounts::by_id(&app.state, &c.owner)?
+    };
+    match owner.filter(|u| !u.disabled) {
+        Some(u) => Ok(app.principal(None, Some(u))?),
+        None => Err(ApiError::not_found().detail("the person who made this is gone")),
+    }
+}
+
 /// The collection, if the caller may see it.
 pub fn visible(app: &App, p: &Principal, id: &str) -> ApiResult<Col> {
     let c = get(app, id)?.ok_or_else(ApiError::not_found)?;
@@ -176,6 +193,21 @@ pub fn editable(app: &App, p: &Principal, id: &str) -> ApiResult<Col> {
         }));
     }
     Ok(c)
+}
+
+/// The collection, if the caller may add to it: those who may change it, and contributors of a share.
+pub fn addable(app: &App, p: &Principal, id: &str) -> ApiResult<Col> {
+    let c = visible(app, p, id)?;
+    if may_edit(app, p, &c)
+        || (p.is_write() && shared_role(app, p, &c) == Some(crate::shares::Role::Contributor))
+    {
+        return Ok(c);
+    }
+    Err(ApiError::forbidden(if p.is_write() {
+        "you may view this collection, not add to it"
+    } else {
+        "this key is read-only"
+    }))
 }
 
 /// The caller's collections, not in the trash: their own and those shared with them (the gallery's Albums).
@@ -231,14 +263,39 @@ fn marks(n: usize) -> String {
 }
 
 /// A smart album's rules, compiled for the caller.
-fn smart_filter(app: &App, p: &Principal, c: &Col, libs: &[String]) -> ApiResult<search::Compiled> {
+pub(crate) fn smart_filter(
+    app: &App,
+    p: &Principal,
+    c: &Col,
+    libs: &[String],
+) -> ApiResult<search::Compiled> {
     let terms = search::parse(c.rules.as_deref().unwrap_or(""))?;
     search::compile(app, p, &terms, libs)
 }
 
 /// How many items the caller sees in each collection: album items in libraries they may read and not in the
 /// trash; smart albums' matches; a set's albums.
-pub fn counts(app: &App, p: &Principal, cols: &[Col]) -> anyhow::Result<HashMap<String, i64>> {
+pub fn counts(app: &App, p: &Principal, cols: &[Col]) -> ApiResult<HashMap<String, i64>> {
+    let mut out = HashMap::new();
+    let mut own = Vec::new();
+    for c in cols {
+        if through_share(app, p, c) {
+            let v = viewer(app, p, c)?;
+            out.extend(counts_as(app, &v, std::slice::from_ref(c))?);
+        } else {
+            own.push(c.clone());
+        }
+    }
+    out.extend(counts_as(app, p, &own)?);
+    Ok(out)
+}
+
+/// Seen only through a share: the caller would not see it otherwise.
+fn through_share(app: &App, p: &Principal, c: &Col) -> bool {
+    !is_mine(p, c) && !manager_reads(p) && shared_role(app, p, c).is_some()
+}
+
+fn counts_as(app: &App, p: &Principal, cols: &[Col]) -> anyhow::Result<HashMap<String, i64>> {
     let libs = p.readable();
     let mut out = HashMap::new();
     let albums: Vec<&str> = cols
@@ -395,11 +452,11 @@ pub fn to_json(app: &App, p: &Principal, cols: &[Col]) -> ApiResult<Vec<J>> {
         .map(|u| (u.id, u.display))
         .collect();
     let owner_id = app.owner_id().unwrap_or_default();
-    let libs = p.readable();
     let shared: HashSet<String> = crate::shares::shared_targets(app)?;
     let mut out = Vec::new();
     for c in cols {
-        let cover = match cover_row(app, p, c, &libs)? {
+        let v = viewer(app, p, c)?;
+        let cover = match cover_row(app, &v, c, &v.readable())? {
             Some(row) => {
                 let e = app.db.read(|cn| Ok(to_api(app, cn, &row, p)?))?;
                 Some(json!({
@@ -1077,7 +1134,10 @@ pub fn items(
             crate::http::entries::PAGE_MAX
         )));
     }
-    let libs = p.readable();
+    // A collection shared with the caller shows what its owner may read (and the caller then reaches those
+    // photos through the share).
+    let v = viewer(app, p, c)?;
+    let libs = v.readable();
     if libs.is_empty() {
         return Ok((vec![], None));
     }
@@ -1114,7 +1174,7 @@ pub fn items(
     args.extend(libs.iter().cloned().map(Value::Text));
     let mut trashed = q.trashed.unwrap_or(false);
     if c.kind == ColKind::Smart {
-        let f = smart_filter(app, p, c, &libs)?;
+        let f = smart_filter(app, &v, c, &libs)?;
         trashed |= f.trashed;
         wh.extend(f.wh);
         args.extend(f.args);
@@ -1205,7 +1265,7 @@ fn folder_name(album: &str) -> String {
 /// it has none, a folder named after the album in the uploader's upload folder, made now and kept as the album's
 /// landing folder (so renaming the album later does not move uploads). `409 no-landing-folder` otherwise.
 pub fn landing(app: &Arc<App>, p: &Principal, collection: &str) -> ApiResult<EntryRow> {
-    let c = editable(app, p, collection)?;
+    let c = addable(app, p, collection)?;
     if c.kind != ColKind::Album {
         return Err(ApiError::conflict(format!(
             "{} is a {}: uploads go into albums",

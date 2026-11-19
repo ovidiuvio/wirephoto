@@ -100,6 +100,13 @@ pub fn entry_response(e: Entry) -> Response {
 pub fn load(c: &rusqlite::Connection, key: &Principal, id: &str) -> ApiResult<EntryRow> {
     let row = db::entry_by_id(c, id)?.ok_or_else(ApiError::not_found)?;
     if !key.may_use(&row.library) {
+        // An album shared with them reaches it, whatever library holds it (docs/proposal.md, 4 and 6.7).
+        if let Some(me) = &key.person.id
+            && key.key.as_ref().is_none_or(|k| k.libraries.is_none())
+            && crate::shares::reaches(c, me, &row.id)?
+        {
+            return Ok(row);
+        }
         return Err(ApiError::not_found());
     }
     Ok(row)
@@ -134,7 +141,8 @@ pub struct ListQuery {
     library: Option<String>,
     /// Every library the caller may read (the timeline's "Everything").
     all: Option<bool>,
-    /// Photos taken on this day, on their own clock (`YYYY-MM-DD`; docs/proposal.md, 6.5).
+    /// Photos taken on this day, on their own clock (`YYYY-MM-DD`; docs/proposal.md, 6.5); `none`: those with
+    /// no capture time (the timeline's undated group).
     taken_on: Option<String>,
     path: Option<String>,
     kind: Option<String>,
@@ -362,7 +370,13 @@ fn list_rest(
     in_trash: bool,
 ) -> ApiResult<Page<Entry>> {
     let limit = q.limit.unwrap_or(PAGE_DEFAULT);
-    if let Some(day) = &q.taken_on {
+    if q.taken_on.as_deref() == Some("none") {
+        // The timeline's "No date" group: photos read, with no capture time.
+        wh.push(format!(
+            "e.taken IS NULL AND e.media_state = {}",
+            db::MEDIA_DONE
+        ));
+    } else if let Some(day) = &q.taken_on {
         let ok = day.len() == 10 && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok();
         if !ok {
             return Err(ApiError::invalid(format!(

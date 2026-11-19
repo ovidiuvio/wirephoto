@@ -66,12 +66,21 @@ pub async fn get_content(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let row = load_file(&app, key, id).await?;
+    send_content(&app, &row, &headers).await
+}
+
+/// A file's bytes, with ranges and `If-None-Match`: for whoever was allowed them (a caller, a share link).
+pub async fn send_content(
+    app: &Arc<App>,
+    row: &EntryRow,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
     let lib = app
         .library(&row.library)
         .ok_or_else(ApiError::not_found)?
         .clone();
     let etag = row.etag();
-    if header_tag(&headers, header::IF_NONE_MATCH).is_some_and(|t| t == etag || t == "*") {
+    if header_tag(headers, header::IF_NONE_MATCH).is_some_and(|t| t == etag || t == "*") {
         let mut r = StatusCode::NOT_MODIFIED.into_response();
         r.headers_mut().insert(header::ETAG, etag_header(&etag));
         return Ok(r);
@@ -81,7 +90,7 @@ pub async fn get_content(
     let len = std_file.metadata()?.len();
     let mut file = tokio::fs::File::from_std(std_file);
 
-    let range_ok = header_tag(&headers, header::IF_RANGE).is_none_or(|t| t == etag);
+    let range_ok = header_tag(headers, header::IF_RANGE).is_none_or(|t| t == etag);
     let range = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
@@ -128,7 +137,7 @@ pub struct PreviewQuery {
     cached: Option<String>,
 }
 
-fn parse_size(file: &str) -> ApiResult<u32> {
+pub fn parse_size(file: &str) -> ApiResult<u32> {
     let size = file
         .strip_suffix(".jpg")
         .and_then(|s| s.parse::<u32>().ok())
@@ -174,6 +183,19 @@ pub async fn get_preview(
         }
         return Ok((StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, loc)]).into_response());
     }
+    send_preview(&app, &row, size, only_cached, q.v.is_some()).await
+}
+
+/// A preview's bytes: from the cache, or rendered (unless `only_cached`). `immutable`: the URL names the version.
+pub async fn send_preview(
+    app: &Arc<App>,
+    row: &EntryRow,
+    size: u32,
+    only_cached: bool,
+    immutable: bool,
+) -> ApiResult<Response> {
+    let row = row.clone();
+    let etag = row.preview_version();
     let lib = app
         .library(&row.library)
         .ok_or_else(ApiError::not_found)?
@@ -197,7 +219,7 @@ pub async fn get_preview(
             .await
             .map_err(|e| preview_error(&row, &e))?
     };
-    let cache = if q.v.is_some() {
+    let cache = if immutable {
         "private, max-age=31536000, immutable"
     } else {
         "private, no-cache"

@@ -23,12 +23,15 @@ pub mod problems;
 pub mod quota;
 pub mod resources;
 pub mod search;
+pub mod settings;
 pub mod shares;
 pub mod state;
 pub mod status;
+pub mod tlsinfo;
 pub mod tus;
 pub mod util;
 pub mod write;
+pub mod zipstream;
 
 /// The version and the commit it was built from (CI passes `WIREPHOTO_COMMIT`): which image is running.
 pub fn version() -> String {
@@ -50,11 +53,15 @@ use config::Config;
 
 /// Opens the index, the preview cache and the libraries. Nothing runs until [`start`].
 pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
+    let mut config = config;
     std::fs::create_dir_all(&config.data)
         .with_context(|| format!("creating {}", config.data.display()))?;
     // state.db first: on its first open it takes the secret and keys over from an index.db written before.
     let state = Arc::new(state::open(&config.data)?);
     let audit_db = Arc::new(audit::open(&config.data)?);
+    // What was set in the UI, wherever the file is silent (docs/proposal.md, 8.1).
+    config = settings::layer(config, &state)?;
+    let live_config = Arc::new(config.clone());
     let db = Arc::new(db::Db::open_index(
         &config.data.join("index.db"),
         Some(&config.data.join("state.db")),
@@ -215,6 +222,9 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
         status_cache: Default::default(),
         timeline_cache: Default::default(),
         collection_counts: Default::default(),
+        live_config: parking_lot::RwLock::new(live_config),
+        restart: Default::default(),
+        tls: Default::default(),
         usage_cache: Default::default(),
         libraries_all: RwLock::new(libraries),
         previews: Arc::new(preview::Previews::new(disk, pool, bg_pool, workers, memory)),

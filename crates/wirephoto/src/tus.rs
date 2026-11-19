@@ -506,7 +506,7 @@ pub async fn create(
         } else {
             let row = a.db.read(|c| Ok(load(c, &k, &parent_id)))??;
             if let Some(col) = &album {
-                crate::collections::editable(&a, &k, col)?;
+                crate::collections::addable(&a, &k, col)?;
             }
             (row, album)
         };

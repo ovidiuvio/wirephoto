@@ -92,7 +92,7 @@ fn check_session_request(app: &App, parts: &Parts) -> Result<(), ApiError> {
             .split_once("://")
             .is_some_and(|(_, h)| h.eq_ignore_ascii_case(host));
         let listed = app
-            .config
+            .live()
             .http
             .origins
             .iter()

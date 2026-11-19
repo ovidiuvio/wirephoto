@@ -308,6 +308,16 @@ impl Keys {
         util::b64url(&m.finalize().into_bytes()[..16])
     }
 
+    /// A MAC over `parts` with the server secret (share signatures, unlock cookies).
+    pub fn mac_of(&self, parts: &[&str]) -> String {
+        self.mac(parts)
+    }
+
+    /// Whether `mac` is [`Keys::mac_of`] `parts`, in constant time.
+    pub fn check_mac(&self, parts: &[&str], mac: &str) -> bool {
+        bool::from(self.mac(parts).as_bytes().ct_eq(mac.as_bytes()))
+    }
+
     /// The `sig` for an entry's URLs, for a key.
     pub fn sign(&self, key_id: &str, entry_id: &str) -> String {
         format!(
