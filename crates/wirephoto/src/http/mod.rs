@@ -60,6 +60,7 @@ fn library_json(lib: &crate::app::Library) -> Library {
         } else {
             Watch::Polling
         },
+        offline: lib.offline(),
     }
 }
 

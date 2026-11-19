@@ -35,7 +35,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use parking_lot::RwLock;
 
-use app::{App, IndexStatus, Library};
+use app::{App, Library};
 use config::Config;
 
 /// Opens the index, the preview cache and the libraries. Nothing runs until [`start`].
@@ -154,20 +154,17 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
     }
     let mut libraries = Vec::new();
     for cfg in &config.libraries {
-        let fs = fsx::LibFs::open(&cfg.path)
-            .with_context(|| format!("library {}: opening {}", cfg.id, cfg.path.display()))?;
-        libraries.push(Arc::new(Library {
-            api_id: cfg.api_id(),
-            cfg: cfg.clone(),
-            fs: Arc::new(fs),
-            root_id: RwLock::new(String::new()),
-            lock: tokio::sync::Mutex::new(()),
-            status: IndexStatus::default(),
-            live: false.into(),
-            watch_note: RwLock::new(String::new()),
-            watched: Default::default(),
-            last_scan: RwLock::new(None),
-        }));
+        // A library that cannot be opened (a share not mounted yet) starts offline and is opened when it
+        // appears (indexer::run_library); the others are served meanwhile.
+        let lib = match fsx::LibFs::open(&cfg.path) {
+            Ok(fs) => Library::new(cfg.clone(), fs, None),
+            Err(e) => {
+                let why = format!("cannot open {}: {e}", cfg.path.display());
+                tracing::warn!(library = %cfg.api_id(), "offline until it can be opened: {why}");
+                Library::new(cfg.clone(), fsx::LibFs::closed(&cfg.path), Some(why))
+            }
+        };
+        libraries.push(Arc::new(lib));
     }
     let seq = db.read(|c| Ok(db::current_seq(c)?))?;
     let long_ago = std::time::Instant::now()
@@ -239,19 +236,7 @@ fn gpu_candidate(
 /// Starts indexing, watching and the background passes.
 pub fn start(app: &Arc<App>) {
     for lib in &app.libraries {
-        let (a, l) = (app.clone(), lib.clone());
-        // Watching starts before the scan so nothing changed during it is missed (indexer::begin_watch).
-        let watching = indexer::begin_watch(app, lib);
-        tokio::spawn(async move {
-            let (a2, l2) = (a.clone(), l.clone());
-            match tokio::task::spawn_blocking(move || indexer::scan(&a2, &l2)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::error!(library = %l.api_id, "scan failed: {e:#}"),
-                Err(e) => tracing::error!(library = %l.api_id, "scan panicked: {e}"),
-            }
-            a.work.notify_one();
-            indexer::watch(a, l, watching);
-        });
+        tokio::spawn(indexer::run_library(app.clone(), lib.clone()));
     }
     tokio::spawn(indexer::background(app.clone()));
     tokio::spawn(indexer::report(app.clone()));

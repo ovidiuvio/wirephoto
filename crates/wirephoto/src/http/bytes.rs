@@ -304,6 +304,11 @@ pub async fn post_previews(
 /// A file the decoder cannot read is `415`; anything else (a crashed worker, a file that could not be opened)
 /// is `503`, worth trying again, and logged: it says the server has a problem, not the file.
 fn preview_error(row: &crate::db::EntryRow, e: &anyhow::Error) -> ApiError {
+    if let Some(io) = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>())
+        && crate::fsx::is_offline(io)
+    {
+        return ApiError::storage_unavailable(io.to_string());
+    }
     if crate::decode::is_decode_failure(e) {
         tracing::debug!(entry = %row.id, path = %row.path, "cannot be previewed: {e:#}");
         ApiError::unsupported_media()

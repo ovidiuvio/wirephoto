@@ -3,6 +3,11 @@
 //! - **Scan**: every folder is listed and compared with the index; new entries get an ID, changed files get
 //!   their facts and hash cleared, vanished entries are marked missing and deleted at the end of the pass unless
 //!   they reappear elsewhere (same device and inode: a move, which keeps the ID).
+//! - **Offline storage**: a library whose folder is missing, unreadable, or empty while the index has entries
+//!   in it (a share not mounted: its mountpoint is an empty folder) is offline, not emptied. Its index is kept
+//!   as it was and it is opened again when its storage is back ([`check_storage`]). A pass that would delete
+//!   more than half a library at once deletes nothing and holds them ([`Held`]) until they are back or
+//!   `wirephoto accept-deletions` says they were deleted.
 //! - **Watch**: filesystem events name folders to re-list; polling compares folder modification times where
 //!   events are unavailable (network mounts, too few inotify watches).
 //! - **Background passes**: media facts, then the cached preview, then hashes, in inode order so hard disks
@@ -19,7 +24,7 @@ use rusqlite::params;
 use sha2::{Digest, Sha256};
 use wirephoto_api::{ChangeType, IndexingState, Kind};
 
-use crate::app::{App, Library};
+use crate::app::{App, Held, Library};
 use crate::db::{self, EntryRow, NewEntry};
 use crate::fsx::{self, Stat};
 use crate::{kind, media, preview};
@@ -72,9 +77,22 @@ fn sync_dir(
     let (dir_rowid, dir_rel) = dir;
     let listing = match lib.fs.list(dir_rel) {
         Ok(l) => l,
+        // Offline meanwhile: nothing to compare.
+        Err(e) if fsx::is_offline(&e) => return Ok(Vec::new()),
+        // The library's own folder gone or unreadable: its storage, not its entries.
+        Err(e) if dir_rel.is_empty() => {
+            lib.set_offline(format!("cannot list {}: {e}", lib.fs.root.display()));
+            return Ok(Vec::new());
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
+    if dir_rel.is_empty()
+        && let Some(why) = unmounted(app, lib, &listing)?
+    {
+        lib.set_offline(why);
+        return Ok(Vec::new());
+    }
     let listing: Vec<(String, Stat)> = listing
         .into_iter()
         .filter(|(n, _)| !ignored(lib, n))
@@ -175,8 +193,112 @@ fn sync_dir(
     Ok(next)
 }
 
-/// Deletes entries still marked missing at the end of a pass (unless they are back where they were).
-fn finalize(app: &App, lib: &Library) -> anyhow::Result<()> {
+/// A pass deleting at least this many entries, and more than half the library, deletes none of them
+/// ([`finalize`]): storage that went away (a share, a disk, a folder mounted inside the library), not deletions.
+pub const MASS_DELETION: u64 = 100;
+
+/// How long `wirephoto accept-deletions` stands: deletions it lets through are the ones a pass finds within
+/// this time, not a later unmount's.
+const ACCEPT_SECS: i64 = 3600;
+
+fn accept_key(lib: &str) -> String {
+    format!("accept_deletions/{lib}")
+}
+
+/// Lets the next pass of a library delete what it finds gone however much it is (`wirephoto accept-deletions`):
+/// entries held as too many at once, or a library offline because its folder is empty, whose files were deleted.
+pub fn accept_deletions(db: &crate::db::Db, lib: &str) -> anyhow::Result<()> {
+    db.meta_set(
+        &accept_key(lib),
+        crate::util::now_secs().to_string().as_bytes(),
+    )
+}
+
+/// Whether `wirephoto accept-deletions` was run for the library within the last hour.
+fn accepted(app: &App, lib: &Library) -> bool {
+    app.db
+        .meta_get(&accept_key(&lib.api_id))
+        .ok()
+        .flatten()
+        .and_then(|v| String::from_utf8(v).ok()?.parse::<i64>().ok())
+        .is_some_and(|at| crate::util::now_secs() - at < ACCEPT_SECS)
+}
+
+/// Why a library's root listing looks like storage that is not there: empty (but for ignored names) while the
+/// index has entries in it, as an unmounted share's mountpoint is. `None` when it looks fine.
+fn unmounted(
+    app: &App,
+    lib: &Library,
+    listing: &[(String, Stat)],
+) -> anyhow::Result<Option<String>> {
+    if listing.iter().any(|(n, _)| !ignored(lib, n)) {
+        return Ok(None);
+    }
+    let known = live_entries(app, lib)?;
+    if known == 0 || accepted(app, lib) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{} is empty, but the index has {} entries there: a share or disk not mounted? (If they were deleted, `wirephoto accept-deletions {}` lets them go.)",
+        lib.fs.root.display(),
+        thousands(known),
+        lib.cfg.id
+    )))
+}
+
+/// A library's entries, but its root and what is in its trash.
+fn live_entries(app: &App, lib: &Library) -> anyhow::Result<u64> {
+    app.db.read(|c| {
+        Ok(c.query_row(
+            "SELECT COUNT(*) FROM entries WHERE library = ? AND path != '' AND trashed_at IS NULL",
+            [&lib.api_id],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    })
+}
+
+/// Whether the disk says an entry is not there (not merely that it cannot be read).
+fn gone_from_disk(lib: &Library, rel: &str) -> bool {
+    matches!(lib.fs.stat(rel), Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory))
+}
+
+/// Whether a library's storage is there to index, taking the library offline or back online accordingly. The
+/// folder at its path is opened again when it is not the one open (a share mounted or unmounted there since).
+/// Offline: the folder is missing, cannot be read, or is empty while the index has entries in it.
+pub fn check_storage(app: &App, lib: &Library) -> bool {
+    let root = lib.fs.root.display();
+    if (!lib.fs.is_open() || lib.fs.path_changed())
+        && let Err(e) = lib.fs.reopen()
+    {
+        lib.set_offline(format!("cannot open {root}: {e}"));
+        return false;
+    }
+    let why = match lib.fs.list("") {
+        Ok(listing) => match unmounted(app, lib, &listing) {
+            Ok(why) => why,
+            Err(e) => {
+                tracing::warn!(library = %lib.api_id, "checking its storage: {e:#}");
+                return !lib.is_offline();
+            }
+        },
+        Err(e) => Some(format!("cannot list {root}: {e}")),
+    };
+    match why {
+        None => {
+            lib.set_online();
+            true
+        }
+        Some(why) => {
+            lib.set_offline(why);
+            false
+        }
+    }
+}
+
+/// Deletes entries still marked missing at the end of a pass (unless they are back where they were). Unless
+/// that is more than half the library at once ([`MASS_DELETION`]): then nothing is deleted, the entries are
+/// kept as they were, and returned as held.
+fn finalize(app: &App, lib: &Library) -> anyhow::Result<Option<Held>> {
     let missing: Vec<EntryRow> = app.db.read(|c| {
         let mut st = c.prepare(&format!(
             "SELECT {} FROM {} WHERE e.library = ? AND e.missing = 1",
@@ -189,34 +311,167 @@ fn finalize(app: &App, lib: &Library) -> anyhow::Result<()> {
         Ok(rows)
     })?;
     if missing.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let _guard = lib.lock.blocking_lock();
+    if lib.is_offline() {
+        return Ok(None); // its marks stay until it is back and listed again
+    }
+    let mut gone: Vec<&EntryRow> = missing
+        .iter()
+        .filter(|r| gone_from_disk(lib, &r.path))
+        .collect();
+    gone.sort_by(|a, b| a.path.cmp(&b.path));
+    // How many entries would go: each gone entry and everything below it, once.
+    let mut doomed = 0u64;
+    let mut under: Option<String> = None;
+    for r in &gone {
+        if under
+            .as_ref()
+            .is_some_and(|u| r.path.starts_with(u.as_str()))
+        {
+            continue;
+        }
+        doomed += 1;
+        if r.kind == Kind::Folder {
+            let below = format!("{}/", r.path);
+            let end = format!("{}0", r.path); // '0' follows '/'
+            doomed += app.db.read(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM entries WHERE library = ? AND path >= ? AND path < ?",
+                    params![lib.api_id, below, end],
+                    |r| r.get::<_, i64>(0),
+                )? as u64)
+            })?;
+            under = Some(below);
+        }
+    }
+    let accept = doomed > 0 && accepted(app, lib);
+    let of = if doomed >= MASS_DELETION && !accept {
+        live_entries(app, lib)?
+    } else {
+        u64::MAX
+    };
+    if doomed >= MASS_DELETION && doomed * 2 > of && !accept {
+        app.write(|t| {
+            for r in &missing {
+                t.execute("UPDATE entries SET missing = 0 WHERE rowid = ?", [r.rowid])?;
+            }
+            Ok(())
+        })?;
+        let mut folders: Vec<(i64, String)> = gone
+            .iter()
+            .filter_map(|r| Some((r.parent?, fsx::parent_of(&r.path).to_string())))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        return Ok(Some(Held {
+            entries: doomed,
+            of,
+            folders,
+            since: crate::util::now_secs(),
+        }));
+    }
+    if accept {
+        let _ = app.db.meta_delete(&accept_key(&lib.api_id));
+        tracing::info!(library = %lib.api_id, "deleting {} entries gone from the disk, as `wirephoto accept-deletions` said", thousands(doomed));
+    }
     app.write(|t| {
-        for row in missing {
+        for row in &missing {
             let Some(row) = db::entry_by_rowid(t, row.rowid)? else {
                 continue;
             }; // went with an ancestor
-            if lib.fs.exists(&row.path) {
+            if gone_from_disk(lib, &row.path) {
+                db::delete_tree(t, &row)?;
+            } else {
                 t.execute(
                     "UPDATE entries SET missing = 0 WHERE rowid = ?",
                     [row.rowid],
                 )?;
-            } else {
-                db::delete_tree(t, &row)?;
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(None)
 }
 
-/// Lists folders breadth-first from `start`.
-fn walk(app: &App, lib: &Library, start: Vec<Pending>, recursive: bool) -> anyhow::Result<()> {
+/// Records what a pass held (`Some`), or, when `whole` (the pass looked at everything that was held), that
+/// nothing is held any more. Logged when it changes.
+fn hold(lib: &Library, held: Option<Held>, whole: bool) {
+    let mut cur = lib.held.write();
+    match held {
+        Some(mut h) => {
+            if let Some(old) = cur.as_ref() {
+                h.since = old.since;
+                if !whole {
+                    h.folders.extend(old.folders.iter().cloned());
+                    h.folders.sort();
+                    h.folders.dedup();
+                }
+            }
+            if cur.as_ref().is_none_or(|o| o.entries != h.entries) {
+                tracing::warn!(
+                    library = %lib.api_id,
+                    "not deleting {} of its {} entries, gone from the disk at once: that looks like storage that went away (a share or disk not mounted), so they are kept. If they were deleted, `wirephoto accept-deletions {}` lets them go.",
+                    thousands(h.entries),
+                    thousands(h.of),
+                    lib.cfg.id
+                );
+            }
+            *cur = Some(h);
+        }
+        None if whole && cur.take().is_some() => {
+            tracing::info!(library = %lib.api_id, "no deletions held any more");
+        }
+        None => {}
+    }
+}
+
+/// Lists the folders of held deletions again: whether what was gone is back, or `wirephoto accept-deletions`
+/// let it go.
+pub fn recheck_held(app: &App, lib: &Library) -> anyhow::Result<()> {
+    let Some(h) = lib.held.read().clone() else {
+        return Ok(());
+    };
+    // Only folders still indexed where they were.
+    let folders: Vec<Pending> = app.db.read(|c| {
+        let mut out = Vec::new();
+        for (rowid, path) in h.folders {
+            if db::entry_by_rowid(c, rowid)?.is_some_and(|r| r.path == path && !r.is_trashed()) {
+                out.push((rowid, path));
+            }
+        }
+        Ok(out)
+    })?;
+    if lib.is_offline() {
+        return Ok(());
+    }
+    let held = walk(app, lib, folders, false)?;
+    if !lib.is_offline() {
+        hold(lib, held, true);
+    }
+    Ok(())
+}
+
+/// Lists folders breadth-first from `start`, then deletes what it found gone ([`finalize`]), or holds it. Does
+/// nothing while the library is offline, and stops if it goes offline meanwhile.
+fn walk(
+    app: &App,
+    lib: &Library,
+    start: Vec<Pending>,
+    recursive: bool,
+) -> anyhow::Result<Option<Held>> {
+    if lib.is_offline() {
+        return Ok(None);
+    }
     let mut queue: VecDeque<Queued> = start.into_iter().map(|p| (p, recursive)).collect();
     // By row and path: a folder renamed during the walk is queued again under its new path, and listing its old
     // one (not found) must not stop that.
     let mut seen = HashSet::new();
     while let Some((dir, deep)) = queue.pop_front() {
+        if lib.is_offline() {
+            return Ok(None);
+        }
         if !seen.insert(dir.clone()) {
             continue;
         }
@@ -235,16 +490,28 @@ fn ignored(lib: &Library, name: &str) -> bool {
 
 /// Indexes a folder tree that was just created through the API (a copied folder).
 pub fn index_tree(app: &App, lib: &Library, rowid: i64, rel: &str) -> anyhow::Result<()> {
-    walk(app, lib, vec![(rowid, rel.to_string())], true)
+    let held = walk(app, lib, vec![(rowid, rel.to_string())], true)?;
+    hold(lib, held, false);
+    Ok(())
 }
 
-/// The full scan of a library (blocking).
+/// The full scan of a library (blocking). A library whose storage is not there is taken offline instead
+/// ([`check_storage`]), its index left as it was.
 pub fn scan(app: &App, lib: &Library) -> anyhow::Result<()> {
+    if !check_storage(app, lib) {
+        return Ok(());
+    }
     let started = std::time::Instant::now();
     tracing::info!(library = %lib.api_id, path = %lib.fs.root.display(), "scanning");
     lib.status.set(Some(IndexingState::Scanning), 0, 0);
     let root = ensure_root(app, lib)?;
-    walk(app, lib, vec![(root, String::new())], true)?;
+    let held = walk(app, lib, vec![(root, String::new())], true);
+    lib.status.set(None, 0, 0);
+    let held = held?;
+    if lib.is_offline() {
+        return Ok(());
+    }
+    hold(lib, held, true);
     let total: i64 = app.db.read(|c| {
         Ok(c.query_row(
             "SELECT COUNT(*) FROM entries WHERE library = ?",
@@ -252,7 +519,6 @@ pub fn scan(app: &App, lib: &Library) -> anyhow::Result<()> {
             |r| r.get(0),
         )?)
     })?;
-    lib.status.set(None, 0, 0);
     *lib.last_scan.write() = Some(crate::app::ScanInfo {
         at: crate::util::now_secs() - started.elapsed().as_secs() as i64,
         secs: started.elapsed().as_secs_f64(),
@@ -305,6 +571,9 @@ pub fn on_disk(lib: &Library, row: &EntryRow) -> bool {
 /// background, so the index catches up without waiting for the watcher or the next poll. Never blocks (the
 /// caller may hold the library's lock).
 pub fn forget_later(app: &Arc<App>, lib: &Arc<Library>, rel: &str) {
+    if lib.is_offline() {
+        return;
+    }
     let mut p = fsx::parent_of(rel).to_string();
     while !p.is_empty() && !lib.fs.stat(&p).ok().flatten().is_some_and(|s| s.is_dir) {
         p = fsx::parent_of(&p).to_string();
@@ -323,7 +592,8 @@ pub fn forget_later(app: &Arc<App>, lib: &Arc<Library>, rel: &str) {
 fn relist(app: &App, lib: &Library, folders: Vec<Pending>) -> anyhow::Result<()> {
     crate::metrics::Metrics::add(&app.metrics.folders_relisted, folders.len() as u64);
     let before = *app.seq.borrow();
-    walk(app, lib, folders, false)?;
+    let held = walk(app, lib, folders, false)?;
+    hold(lib, held, false);
     if *app.seq.borrow() != before {
         app.metrics.disk_changed();
     }
@@ -523,8 +793,17 @@ pub fn watch(app: Arc<App>, lib: Arc<Library>, watching: Watching) {
             drop(watcher);
             return poll_forever(app, lib).await;
         }
+        let mut storage = lib.storage.subscribe();
         loop {
-            let Some(first) = rx.recv().await else { break };
+            // Until the library goes offline: watches on storage that went away say nothing more, and
+            // run_library starts again when it is back.
+            let first = tokio::select! {
+                ev = rx.recv() => match ev {
+                    Some(ev) => ev,
+                    None => break,
+                },
+                _ = storage.wait_for(|s| s.is_some()) => break,
+            };
             let mut dirs = HashSet::new();
             let mut overflow = false;
             let mut take = |ev: notify::Result<notify::Event>, dirs: &mut HashSet<String>| match ev
@@ -617,15 +896,112 @@ async fn watch_new_folders(
     Ok(())
 }
 
-/// Polls the library every `poll_seconds`, for good.
+/// Polls the library every `poll_seconds`, until it goes offline.
 async fn poll_forever(app: Arc<App>, lib: Arc<Library>) {
     let every = Duration::from_secs(lib.cfg.poll_seconds.max(5));
+    let mut storage = lib.storage.subscribe();
     loop {
-        tokio::time::sleep(every).await;
+        tokio::select! {
+            _ = tokio::time::sleep(every) => {}
+            _ = storage.wait_for(|s| s.is_some()) => return,
+        }
         let (a, l) = (app.clone(), lib.clone());
         if let Ok(Err(e)) = tokio::task::spawn_blocking(move || poll(&a, &l)).await {
             tracing::warn!(library = %lib.api_id, "poll failed: {e:#}");
         }
+    }
+}
+
+/// How often an offline library's folder is looked at again, and an online one's checked to be the folder open.
+const PROBE: Duration = Duration::from_secs(30);
+/// How often held deletions are looked at again (their folders listed).
+const RECHECK_HELD: Duration = Duration::from_secs(60);
+/// How often `wirephoto accept-deletions` is looked for.
+const TICK: Duration = Duration::from_secs(5);
+
+/// A library, for as long as the server runs: waits until its storage is there (a share mounted), then
+/// watches, scans and follows its changes until it goes offline, and starts again when it is back.
+pub async fn run_library(app: Arc<App>, lib: Arc<Library>) {
+    loop {
+        loop {
+            let (a, l) = (app.clone(), lib.clone());
+            if tokio::task::spawn_blocking(move || check_storage(&a, &l))
+                .await
+                .unwrap_or(false)
+            {
+                break;
+            }
+            tokio::time::sleep(PROBE).await;
+        }
+        // Watching starts before the scan so nothing changed during it is missed (begin_watch).
+        let watching = begin_watch(&app, &lib);
+        let (a, l) = (app.clone(), lib.clone());
+        match tokio::task::spawn_blocking(move || scan(&a, &l)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(library = %lib.api_id, "scan failed: {e:#}"),
+            Err(e) => tracing::error!(library = %lib.api_id, "scan panicked: {e}"),
+        }
+        app.work.notify_one();
+        if lib.is_offline() {
+            continue;
+        }
+        watch(app.clone(), lib.clone(), watching);
+        tend(&app, &lib).await;
+    }
+}
+
+/// While a library is online: notices a share mounted or unmounted at its path (the folder there is no longer
+/// the one open), looks again at held deletions, and applies `wirephoto accept-deletions`. Returns once the
+/// library is offline.
+async fn tend(app: &Arc<App>, lib: &Arc<Library>) {
+    let (mut probed, mut rechecked) = (std::time::Instant::now(), std::time::Instant::now());
+    loop {
+        tokio::time::sleep(TICK).await;
+        if lib.is_offline() {
+            return;
+        }
+        let held = lib.held.read().is_some();
+        let probe = probed.elapsed() >= PROBE;
+        let recheck = held && (rechecked.elapsed() >= RECHECK_HELD || accepted(app, lib));
+        if !probe && !recheck {
+            continue;
+        }
+        let (a, l) = (app.clone(), lib.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            if probe && l.fs.path_changed() {
+                l.set_offline(format!(
+                    "the folder at {} is not the one opened any more (a share mounted or unmounted there): opening it again",
+                    l.fs.root.display()
+                ));
+                return;
+            }
+            if recheck && let Err(e) = recheck_held(&a, &l) {
+                tracing::warn!(library = %l.api_id, "looking at held deletions again: {e:#}");
+            }
+        })
+        .await;
+        if probe {
+            probed = std::time::Instant::now();
+        }
+        if recheck {
+            rechecked = std::time::Instant::now();
+        }
+    }
+}
+
+/// `AND` a library is online, for the background passes' queries: an offline library's files cannot be read,
+/// and a failure to read them would be taken for a verdict on them.
+fn online_only(app: &App) -> String {
+    let off: Vec<String> = app
+        .libraries
+        .iter()
+        .filter(|l| l.is_offline())
+        .map(|l| format!("'{}'", l.api_id.replace('\'', "''")))
+        .collect();
+    if off.is_empty() {
+        String::new()
+    } else {
+        format!(" AND e.library NOT IN ({})", off.join(", "))
     }
 }
 
@@ -649,9 +1025,10 @@ fn relative(root: &Path, p: &Path, lib: &Library) -> Option<String> {
 fn media_pass(app: &App) -> anyhow::Result<usize> {
     let rows: Vec<EntryRow> = app.db.read(|c| {
         let mut st = c.prepare(&format!(
-            "SELECT {} FROM {} WHERE e.media_state = 0 AND e.trashed_at IS NULL AND e.missing = 0 ORDER BY e.dev, e.ino LIMIT 64",
+            "SELECT {} FROM {} WHERE e.media_state = 0 AND e.trashed_at IS NULL AND e.missing = 0{} ORDER BY e.dev, e.ino LIMIT 64",
             db::ENTRY_COLS,
-            db::ENTRY_FROM
+            db::ENTRY_FROM,
+            online_only(app)
         ))?;
         let rows = st.query_map([], EntryRow::from_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
@@ -669,6 +1046,9 @@ fn media_pass(app: &App) -> anyhow::Result<usize> {
             media::add_video_facts(&mut facts, app.previews.bg_pool(), f);
             Ok(facts)
         });
+        if facts.as_ref().is_err_and(fsx::is_offline) {
+            continue; // read when the library is back
+        }
         results.push((row, facts));
     }
     app.write(|t| {
@@ -792,10 +1172,11 @@ async fn preview_pass(app: &Arc<App>) -> anyhow::Result<usize> {
     let batch = if app.api_busy() { 1 } else { 16 };
     let rows: Vec<EntryRow> = app.db.read(|c| {
         let mut st = c.prepare(&format!(
-            "SELECT {} FROM {} WHERE e.previewable = 1 AND e.preview_done = 0 AND e.trashed_at IS NULL AND e.missing = 0
+            "SELECT {} FROM {} WHERE e.previewable = 1 AND e.preview_done = 0 AND e.trashed_at IS NULL AND e.missing = 0{}
              ORDER BY e.dev, e.ino LIMIT {batch}",
             db::ENTRY_COLS,
-            db::ENTRY_FROM
+            db::ENTRY_FROM,
+            online_only(app)
         ))?;
         let rows = st.query_map([], EntryRow::from_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
@@ -828,6 +1209,8 @@ async fn preview_pass(app: &Arc<App>) -> anyhow::Result<usize> {
     app.write(|t| {
         for (row, outcome) in &results {
             match *outcome {
+                // Its library went offline meanwhile: made when it is back.
+                _ if app.library(&row.library).is_some_and(|l| l.is_offline()) => {}
                 -1 => {
                     t.execute(
                         "UPDATE entries SET preview_done = 1, previewable = 0 WHERE rowid = ?",
@@ -906,9 +1289,10 @@ fn hash_pass(app: &App) -> anyhow::Result<usize> {
     let rows: Vec<EntryRow> = app.db.read(|c| {
         let mut st = c.prepare(&format!(
             "SELECT {} FROM {} WHERE e.sha256 IS NULL AND e.hash_deferred = 0 AND e.kind != 0 AND e.trashed_at IS NULL
-             AND e.missing = 0 ORDER BY e.dev, e.ino LIMIT 8",
+             AND e.missing = 0{} ORDER BY e.dev, e.ino LIMIT 8",
             db::ENTRY_COLS,
-            db::ENTRY_FROM
+            db::ENTRY_FROM,
+            online_only(app)
         ))?;
         let rows = st.query_map([], EntryRow::from_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
@@ -920,6 +1304,9 @@ fn hash_pass(app: &App) -> anyhow::Result<usize> {
         }
         // A file that cannot be hashed is set aside until the next start: picked again at once, it would be
         // the same few files every pass, forever, and nothing else would be hashed.
+        if app.library(&row.library).is_some_and(|l| l.is_offline()) {
+            continue; // hashed when it is back
+        }
         let failed = match hash_entry(app, row) {
             Ok(Some(_)) => None,
             Ok(None) => Some("it changed while being read".to_string()),
@@ -1661,6 +2048,12 @@ pub struct LibraryStatus {
     pub last_scan: Option<crate::app::ScanInfo>,
     #[serde(default)]
     pub read_only: bool,
+    /// Why its storage is offline (its index kept as it was), if it is.
+    #[serde(default)]
+    pub offline: Option<String>,
+    /// Deletions held as too many at once: entries, of the library's, and since when (unix seconds).
+    #[serde(default)]
+    pub held: Option<(u64, u64, i64)>,
 }
 
 /// Where a library's background work stands (`wirephoto status`). Rates are per second over the last 30 s.
@@ -1818,6 +2211,8 @@ fn status_snapshot(
                 watched_folders: l.watched.load(Ordering::Relaxed),
                 last_scan: *l.last_scan.read(),
                 read_only: l.cfg.read_only,
+                offline: l.offline(),
+                held: l.held.read().as_ref().map(|h| (h.entries, h.of, h.since)),
             })
             .collect(),
         times: p.stats.times(),

@@ -45,6 +45,13 @@ enum Command {
     Pause,
     /// Resumes background work paused with `pause`.
     Resume,
+    /// Lets a library's files gone from the disk leave the index, however many: what a pass held as too many
+    /// at once (more than half the library, which looks like storage that went away), or all of them when the
+    /// library is offline because its folder is empty. For an hour; a running server applies it within seconds.
+    AcceptDeletions {
+        /// The library's id in the config (`nas`, or its API ID `lib_nas`).
+        library: String,
+    },
     /// What the running server is doing, in detail: its processes' CPU and memory, storage, each library's
     /// contents and background work, requests by kind, previews by size and how long they take, caches, the
     /// GPU, keys, uploads, recent warnings. Run it where the server runs (`docker exec wirephoto wirephoto
@@ -178,6 +185,36 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     "Resumed"
                 }
+            );
+            Ok(())
+        }
+        Command::AcceptDeletions { library } => {
+            let Some(lib) = config
+                .libraries
+                .iter()
+                .find(|l| l.id == library || l.api_id() == library)
+            else {
+                anyhow::bail!("no library {library:?} in the config");
+            };
+            let db = open_db(&config)?;
+            wirephoto::indexer::accept_deletions(&db, &lib.api_id())?;
+            wirephoto::audit::record_in(
+                &db,
+                wirephoto::audit::Event {
+                    client: Some("cli".into()),
+                    ..wirephoto::audit::Event::new(
+                        "accept-deletions",
+                        format!(
+                            "library {}: files gone from the disk may leave the index, however many",
+                            lib.api_id()
+                        ),
+                    )
+                },
+            );
+            println!(
+                "Library {}: what is gone from {} leaves the index at the next look (a running server's is within a minute), if within the hour.",
+                lib.id,
+                lib.path.display()
             );
             Ok(())
         }

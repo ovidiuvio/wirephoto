@@ -45,6 +45,7 @@ Keeping an eye on it (all run where the server runs, e.g. `docker compose exec w
 | `wirephoto status [--json]` | Everything the server is doing, labelled: its processes' CPU and memory by role, storage, each library's contents, background stages (done, pending, failed, rate, time left) and watch mode; requests by kind and preview size; previews by size and where each came from; renderings from originals by purpose, type, decoder and size with where the time went; caches; GPU, ffmpeg, keys, uploads; the last warnings and errors |
 | `wirephoto audit [--since 7d] [--key NAME] [--op OP]` | The audit trail: uploads, moves, deletes, restores, refused requests, key changes |
 | `wirephoto pause` / `resume` | Hold background work (reading files, previews, hashing), also across restarts |
+| `wirephoto accept-deletions LIBRARY` | Let files deleted on disk leave the index when there were so many at once (more than half the library) that the server held them as storage gone missing; `status` says when it holds any |
 | `wirephoto cache stats\|list\|extract DIR` | Look inside the preview cache |
 
 The log (`docker logs`, and a file a day in `<data>/logs`) has a progress line every 30 seconds while there is
@@ -93,7 +94,9 @@ from the design:
 - zstd/brotli for downloads of uncompressed RAW and TIFF; multi-range requests
 - neighbour readahead when an original is opened; newest-first preview scheduling
 - a generated OpenAPI document
-- a library whose storage disappears at runtime (an unmounted share) answering `503` instead of errors
+- a library on storage that is gone is offline (its index kept, `503 storage-unavailable`) when its folder is
+  missing, unreadable or empty; a share that stops answering without unmounting (a hung NFS mount) is not
+  detected as such: its reads fail or wait on the mount
 
 ## License
 

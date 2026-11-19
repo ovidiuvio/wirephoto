@@ -32,6 +32,7 @@ pub(crate) fn folder_on_disk(
     lib: &Arc<Library>,
     folder: &EntryRow,
 ) -> ApiResult<()> {
+    ApiError::offline(lib)?;
     if indexer::on_disk(lib, folder) {
         return Ok(());
     }
@@ -54,6 +55,7 @@ pub(crate) fn writable(
     if lib.cfg.read_only {
         return Err(ApiError::forbidden("the library is read-only"));
     }
+    ApiError::offline(&lib)?;
     Ok(lib)
 }
 
@@ -575,6 +577,7 @@ fn create(
                 .library(&src.library)
                 .ok_or_else(ApiError::not_found)?
                 .clone();
+            ApiError::offline(&src_lib)?;
             if !indexer::on_disk(&src_lib, &src) {
                 indexer::forget_later(app, &src_lib, &src.path);
                 return Err(ApiError::not_found().detail("it is no longer on disk"));
@@ -971,7 +974,7 @@ pub async fn delete_entry(
 /// permanent deletion there is.
 pub fn purge_trash(app: &App) -> anyhow::Result<()> {
     for lib in &app.libraries {
-        if lib.cfg.trash_days == 0 {
+        if lib.cfg.trash_days == 0 || lib.is_offline() {
             continue;
         }
         let cutoff = util::now_secs() - lib.cfg.trash_days as i64 * 86400;

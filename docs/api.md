@@ -114,6 +114,7 @@ A library is a folder on the server's disks (a mounted share counts), defined in
 | `trashDays` | How long a deleted entry stays in the trash before the server removes it; `0`: until removed by hand on the server. Nothing in the API deletes permanently. |
 | `indexing` | Present while the server is still reading the library. Entries are listed from the start; `media` and `sha256` fill in as indexing proceeds. `state` is `scanning` (reading the folders), `reading` (media facts) or `hashing`. |
 | `watch` | `live` (changes on disk appear at once) or `polling` (they appear within the poll interval, as on network mounts). |
+| `offline` | Present while the library's storage cannot be reached (a share not mounted), saying why. Its entries are listed as last indexed and keep their IDs; reading bytes and writing answer `503 storage-unavailable` (cached previews are still served). It comes back by itself when the storage does. |
 
 ## 4. Entries
 
@@ -471,7 +472,7 @@ Apps act on `code`; `title` and `detail` are for people.
 | `not-cached` | 504 | `only-if-cached` and the preview is not made yet |
 | `preview-failed` | 503 | The preview could not be made this time (a decoder crashed, the file could not be opened); try again |
 | `internal` | 500 | A bug |
-| `storage-unavailable` | 503 | The library's folder cannot be read (an unmounted share) |
+| `storage-unavailable` | 503 | The library's storage is offline (an unmounted share: its `offline` says why) or cannot be read; try again later |
 
 ## 10. Endpoint index
 

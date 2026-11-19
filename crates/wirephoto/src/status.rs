@@ -312,6 +312,34 @@ fn library(out: &mut String, s: &Snapshot, l: &LibraryStatus, disk: Option<(u64,
         disk.map(|(f, t)| format!("{} free of {}", human(f), human(t)))
             .unwrap_or_else(|| "free space unknown".into()),
     );
+    if let Some(why) = &l.offline {
+        kv(
+            out,
+            2,
+            "OFFLINE",
+            format!(
+                "{why} Its index is kept as it was (entries listed, what needs the disk answers 503); it is \
+                 opened again when its folder is back, looked at every 30 s."
+            ),
+        );
+    }
+    if let Some((entries, of, since)) = l.held {
+        kv(
+            out,
+            2,
+            "DELETIONS HELD",
+            format!(
+                "{} of its {} entries went from the disk at once, {} ({}): more than half the library looks like \
+                 storage that went away, so they are kept, and looked at again every minute. If they were \
+                 deleted, `wirephoto accept-deletions {}` lets them go.",
+                n(entries),
+                n(of),
+                clock(since),
+                ago(now, since),
+                l.id
+            ),
+        );
+    }
     if let Some(c) = &l.contents {
         let files = c.images + c.raws + c.videos + c.others;
         kv(
@@ -509,6 +537,24 @@ pub fn render(s: &Snapshot, live: &Live) -> String {
             "Background work",
             "PAUSED for every library (`wirephoto resume` continues it)",
         );
+    }
+    for l in &s.libraries {
+        if l.offline.is_some() {
+            kv(
+                &mut out,
+                2,
+                "OFFLINE",
+                format!("library {} (its storage cannot be reached; below)", l.id),
+            );
+        }
+        if l.held.is_some() {
+            kv(
+                &mut out,
+                2,
+                "DELETIONS HELD",
+                format!("library {} (below)", l.id),
+            );
+        }
     }
 
     // ---- server ----

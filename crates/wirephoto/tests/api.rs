@@ -2359,3 +2359,274 @@ async fn rotated_heic_previews_are_made_again_under_new_urls() {
         after["urls"]["preview"]
     );
 }
+
+/// The config `setup` uses, with another data folder and library path.
+fn config_at(data: &std::path::Path, lib: &std::path::Path) -> wirephoto::config::Config {
+    toml::from_str(&format!(
+        "data = {data:?}\n[[library]]\nid = 'nas'\nname = 'NAS Photos'\npath = {lib:?}\nwatch = 'poll'\npoll_seconds = 3600\n[decode]\nprogram = {:?}\n",
+        env!("CARGO_BIN_EXE_wirephoto")
+    ))
+    .unwrap()
+}
+
+/// A restart of `t`'s server: its index, copied (the running one keeps the preview cache locked), opened by a
+/// new server, as a container restart would.
+async fn restarted(t: &T) -> T {
+    let data = t
+        ._dir
+        .path()
+        .join(format!("data-{}", wirephoto::util::random_id("")));
+    std::fs::create_dir_all(&data).unwrap();
+    let into = data.join("index.db");
+    rusqlite::Connection::open(t._dir.path().join("data/index.db"))
+        .unwrap()
+        .execute("VACUUM INTO ?", [into.to_str().unwrap()])
+        .unwrap();
+    let (app, router) = wirephoto::build(config_at(&data, &t.lib)).unwrap();
+    let root = app.libraries[0].root_id.read().clone();
+    T {
+        _dir: tempfile::tempdir().unwrap(),
+        lib: t.lib.clone(),
+        app,
+        router,
+        key: t.key.clone(),
+        root,
+    }
+}
+
+fn entry_count(t: &T) -> i64 {
+    t.app
+        .db
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM entries WHERE library = 'lib_nas'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+/// A share not mounted when the server starts leaves an empty folder where the library was: the library is
+/// offline, not emptied. Every entry keeps its ID and hash, and when the share is back nothing is read again.
+#[tokio::test]
+async fn an_unmounted_share_keeps_every_entry() {
+    let t = setup().await;
+    let a = t.entry_at("/2026/Lisbon/a.jpg").await;
+    let aid = a["id"].as_str().unwrap().to_string();
+    assert!(a["sha256"].is_string());
+    let before = entry_count(&t);
+    // The share is not mounted: its mountpoint, an empty folder, is all there is.
+    let share = t.lib.with_file_name("photos.share");
+    std::fs::rename(&t.lib, &share).unwrap();
+    std::fs::create_dir(&t.lib).unwrap();
+    let t2 = restarted(&t).await;
+    rescan(&t2).await;
+    assert_eq!(entry_count(&t2), before, "no entry deleted");
+    let lib = t2.app.libraries[0].clone();
+    let why = lib.offline().expect("offline");
+    assert!(why.contains("is empty"), "{why}");
+    // Listed as last indexed; what needs the disk is 503.
+    assert_eq!(t2.entry_at("/2026/Lisbon/a.jpg").await["id"], a["id"]);
+    let r = t2.get(&format!("/v1/entries/{aid}/content")).await;
+    assert_eq!(r.status, 503);
+    assert_eq!(r.json()["code"], "storage-unavailable");
+    let r = t2
+        .send(
+            t2.req("PUT", &format!("/v1/entries/{}/children/new.jpg", t2.root))
+                .body(Body::from(jpeg(64, 64)))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status, 503, "{}", String::from_utf8_lossy(&r.body));
+    assert!(!t2.lib.join("new.jpg").exists());
+    let libs = t2.get("/v1/libraries").await.json();
+    assert!(libs[0]["offline"].is_string(), "{libs}");
+    // The share is mounted: the library is back, as it was.
+    std::fs::remove_dir(&t.lib).unwrap();
+    std::fs::rename(&share, &t.lib).unwrap();
+    let l = lib.clone();
+    let app = t2.app.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || wirephoto::indexer::check_storage(&app, &l))
+            .await
+            .unwrap()
+    );
+    let (app, l) = (t2.app.clone(), lib.clone());
+    tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&app, &l))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(lib.offline().is_none());
+    assert!(
+        t2.get("/v1/libraries").await.json()[0]
+            .get("offline")
+            .is_none()
+    );
+    assert_eq!(entry_count(&t2), before);
+    let unhashed: i64 = t2
+        .app
+        .db
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM entries WHERE kind != 0 AND sha256 IS NULL",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(unhashed, 0, "nothing to hash again");
+    let r = t2.get(&format!("/v1/entries/{aid}/content")).await;
+    assert_eq!(r.status, 200);
+}
+
+/// A library whose folder does not exist at start (a share mounted later) does not stop the server: it is
+/// offline until the folder is there.
+#[tokio::test]
+async fn a_library_missing_at_start_is_offline_until_it_appears() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("photos");
+    let (app, router) = wirephoto::build(config_at(&dir.path().join("data"), &lib)).unwrap();
+    let l = app.libraries[0].clone();
+    assert!(l.offline().is_some());
+    let (a, l2) = (app.clone(), l.clone());
+    tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(l.offline().unwrap().contains("cannot open"));
+    let (_, key) = Keys::create(&app.db, "lith", Scope::Write, None, None).unwrap();
+    let t = T {
+        _dir: dir,
+        lib: lib.clone(),
+        app: app.clone(),
+        router,
+        key,
+        root: String::new(),
+    };
+    let libs = t.get("/v1/libraries").await.json();
+    assert!(libs[0]["offline"].is_string(), "{libs}");
+    assert_eq!(entry_count(&t), 0);
+    // It appears.
+    std::fs::create_dir_all(lib.join("trip")).unwrap();
+    std::fs::write(lib.join("trip/a.jpg"), jpeg(320, 240)).unwrap();
+    let (a, l2) = (app.clone(), l.clone());
+    assert!(
+        tokio::task::spawn_blocking(move || wirephoto::indexer::check_storage(&a, &l2))
+            .await
+            .unwrap()
+    );
+    rescan(&t).await;
+    assert!(l.offline().is_none());
+    assert_eq!(t.entry_at("/trip/a.jpg").await["media"]["width"], 320);
+}
+
+/// A share unmounted while the server runs: the folder at the path is no longer the one open, and an empty one
+/// is not taken for every file deleted.
+#[tokio::test]
+async fn a_share_unmounted_while_running_is_offline_not_emptied() {
+    let t = setup().await;
+    let before = entry_count(&t);
+    let a = t.entry_at("/2026/Lisbon/a.jpg").await;
+    let share = t.lib.with_file_name("photos.share");
+    std::fs::rename(&t.lib, &share).unwrap();
+    std::fs::create_dir(&t.lib).unwrap();
+    let lib = t.app.libraries[0].clone();
+    let check = |t: &T| {
+        let (app, l) = (t.app.clone(), t.app.libraries[0].clone());
+        tokio::task::spawn_blocking(move || wirephoto::indexer::check_storage(&app, &l))
+    };
+    // What run_library looks at every 30 s: the folder at the path is another one, and empty.
+    assert!(lib.fs.path_changed());
+    assert!(!check(&t).await.unwrap());
+    assert!(lib.offline().is_some());
+    assert_eq!(entry_count(&t), before);
+    // Mounted again.
+    std::fs::remove_dir(&t.lib).unwrap();
+    std::fs::rename(&share, &t.lib).unwrap();
+    assert!(check(&t).await.unwrap());
+    // Unmounted under an open handle (a lazy unmount): a poll or a change on disk lists the root again.
+    std::fs::rename(&t.lib, &share).unwrap();
+    std::fs::create_dir(&t.lib).unwrap();
+    let (app, l) = (t.app.clone(), lib.clone());
+    tokio::task::spawn_blocking(move || {
+        l.fs.reopen().unwrap();
+        wirephoto::indexer::sync_paths(&app, &l, ["".to_string()].into())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(lib.offline().is_some(), "an empty root is offline");
+    assert_eq!(entry_count(&t), before);
+    std::fs::remove_dir(&t.lib).unwrap();
+    std::fs::rename(&share, &t.lib).unwrap();
+    rescan(&t).await;
+    assert!(lib.offline().is_none());
+    assert_eq!(t.entry_at("/2026/Lisbon/a.jpg").await["id"], a["id"]);
+    assert_eq!(entry_count(&t), before);
+}
+
+/// A few files deleted on disk leave the index; more than half the library at once are held until they are
+/// back or `wirephoto accept-deletions` lets them go.
+#[tokio::test]
+async fn mass_deletions_are_held_until_accepted() {
+    let t = setup().await;
+    let bulk = t.lib.join("bulk");
+    std::fs::create_dir(&bulk).unwrap();
+    for i in 0..150 {
+        std::fs::write(bulk.join(format!("{i}.txt")), format!("{i}")).unwrap();
+    }
+    rescan(&t).await;
+    let all = entry_count(&t);
+    // A few: deleted.
+    for i in 0..3 {
+        std::fs::remove_file(bulk.join(format!("{i}.txt"))).unwrap();
+    }
+    rescan(&t).await;
+    assert_eq!(entry_count(&t), all - 3, "a few deletions go through");
+    let lib = t.app.libraries[0].clone();
+    assert!(lib.held.read().is_none());
+    // Most of the library: held, every entry kept and listed.
+    for i in 3..150 {
+        std::fs::remove_file(bulk.join(format!("{i}.txt"))).unwrap();
+    }
+    rescan(&t).await;
+    assert_eq!(entry_count(&t), all - 3, "nothing deleted");
+    let held = lib.held.read().clone().expect("held");
+    assert_eq!(held.entries, 147);
+    assert_eq!(t.entry_at("/bulk/100.txt").await["name"], "100.txt");
+    assert!(lib.offline().is_none(), "the library itself is fine");
+    // Accepted: they go.
+    wirephoto::indexer::accept_deletions(&t.app.db, "lib_nas").unwrap();
+    let (app, l) = (t.app.clone(), lib.clone());
+    tokio::task::spawn_blocking(move || wirephoto::indexer::recheck_held(&app, &l))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry_count(&t), all - 150);
+    assert!(lib.held.read().is_none());
+    assert!(
+        t.app
+            .db
+            .meta_get("accept_deletions/lib_nas")
+            .unwrap()
+            .is_none(),
+        "used up"
+    );
+    // Everything deleted on disk: an empty folder, offline, until accepted too.
+    for e in std::fs::read_dir(&t.lib).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            std::fs::remove_dir_all(p).unwrap();
+        } else {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+    rescan(&t).await;
+    assert!(lib.offline().is_some());
+    assert!(entry_count(&t) > 1);
+    wirephoto::indexer::accept_deletions(&t.app.db, "lib_nas").unwrap();
+    rescan(&t).await;
+    assert!(lib.offline().is_none());
+    assert_eq!(entry_count(&t), 1, "only the root is left");
+}

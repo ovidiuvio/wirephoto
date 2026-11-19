@@ -146,6 +146,13 @@ impl ApiError {
             "That preview is not made yet, and only a cached one was asked for",
         )
     }
+    /// The library's storage is offline (`Library::offline` says why).
+    pub fn offline(lib: &crate::app::Library) -> ApiResult<()> {
+        match lib.offline() {
+            Some(why) => Err(Self::storage_unavailable(why)),
+            None => Ok(()),
+        }
+    }
     pub fn storage_unavailable(d: impl Into<String>) -> ApiError {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -216,6 +223,9 @@ impl From<tokio::task::JoinError> for ApiError {
 
 fn io_error(e: &std::io::Error) -> ApiError {
     use std::io::ErrorKind::*;
+    if crate::fsx::is_offline(e) {
+        return ApiError::storage_unavailable(e.to_string());
+    }
     match e.kind() {
         NotFound => ApiError::not_found().detail("the file is not on disk"),
         AlreadyExists => ApiError::conflict("the name is taken"),

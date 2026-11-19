@@ -29,6 +29,73 @@ pub struct Library {
     pub watched: AtomicU64,
     /// The last full scan.
     pub last_scan: RwLock<Option<ScanInfo>>,
+    /// Why the library's storage is offline (`None`: it is online). Offline, the index is kept as it was and
+    /// what needs the disk answers `503 storage-unavailable` (indexer::check_storage).
+    pub storage: watch::Sender<Option<String>>,
+    /// Deletions a pass found and did not make: too many at once to be anything but storage that went away.
+    pub held: RwLock<Option<Held>>,
+}
+
+/// Entries a pass found gone and kept: more than half the library at once (indexer::finalize).
+#[derive(Debug, Clone, Default)]
+pub struct Held {
+    /// Entries that would have been deleted, of the library's.
+    pub entries: u64,
+    pub of: u64,
+    /// The folders they were in (row, path), listed again to see whether they are back.
+    pub folders: Vec<(i64, String)>,
+    /// Unix seconds, when first held.
+    pub since: i64,
+}
+
+impl Library {
+    /// A library as configured, its storage opened (or offline when it cannot be: the reason).
+    pub fn new(cfg: LibraryConfig, fs: LibFs, offline: Option<String>) -> Library {
+        Library {
+            api_id: cfg.api_id(),
+            cfg,
+            fs: Arc::new(fs),
+            root_id: RwLock::new(String::new()),
+            lock: Mutex::new(()),
+            status: IndexStatus::default(),
+            live: false.into(),
+            watch_note: RwLock::new(String::new()),
+            watched: Default::default(),
+            last_scan: RwLock::new(None),
+            storage: watch::channel(offline).0,
+            held: RwLock::new(None),
+        }
+    }
+
+    /// Why the library's storage is offline, or `None` when it is online.
+    pub fn offline(&self) -> Option<String> {
+        self.storage.borrow().clone()
+    }
+
+    pub fn is_offline(&self) -> bool {
+        self.storage.borrow().is_some()
+    }
+
+    /// Takes the library offline: its root is let go of (so a share can be unmounted) and every disk access
+    /// fails with `fsx::Offline` until [`Self::set_online`]. Logged once, as a warning.
+    pub fn set_offline(&self, why: String) {
+        self.fs.close();
+        self.live.store(false, Ordering::Relaxed);
+        let changed = self.storage.send_if_modified(|s| {
+            let changed = s.as_deref() != Some(why.as_str());
+            *s = Some(why.clone());
+            changed
+        });
+        if changed {
+            tracing::warn!(library = %self.api_id, "offline, its index kept as it was: {why}");
+        }
+    }
+
+    pub fn set_online(&self) {
+        if self.storage.send_if_modified(|s| s.take().is_some()) {
+            tracing::info!(library = %self.api_id, path = %self.fs.root.display(), "online again");
+        }
+    }
 }
 
 /// A full scan of a library: when it started (unix seconds), how long it took, how many entries it listed.

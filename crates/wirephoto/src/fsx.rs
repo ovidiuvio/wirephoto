@@ -3,9 +3,15 @@
 //! lead outside fail by construction.
 //!
 //! Paths here are relative to the root, `/`-separated, without a leading slash; the root itself is `""`.
+//!
+//! The handle can be closed and opened again: a library whose storage is offline (a share not mounted) has none,
+//! and every call fails with [`Offline`] until it is opened again on what is mounted at the path by then.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use cap_std::fs::{Dir, MetadataExt, OpenOptions};
 
@@ -22,7 +28,25 @@ pub struct Stat {
 
 pub struct LibFs {
     pub root: PathBuf,
-    dir: Dir,
+    /// `None` while the library is offline.
+    dir: RwLock<Option<Arc<Dir>>>,
+}
+
+/// The error of every call while a library's storage is offline (the API answers `503 storage-unavailable`).
+#[derive(Debug)]
+pub struct Offline;
+
+impl std::fmt::Display for Offline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the library's storage is offline")
+    }
+}
+
+impl std::error::Error for Offline {}
+
+/// Whether an error is [`Offline`].
+pub fn is_offline(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|i| i.is::<Offline>())
 }
 
 /// Where trashed entries go, inside the library (a dotfolder, so indexing skips it).
@@ -83,13 +107,59 @@ impl LibFs {
         let dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
         Ok(LibFs {
             root: root.to_path_buf(),
-            dir,
+            dir: RwLock::new(Some(Arc::new(dir))),
         })
+    }
+
+    /// A library whose root could not be opened: every call fails with [`Offline`] until [`Self::reopen`].
+    pub fn closed(root: &Path) -> LibFs {
+        LibFs {
+            root: root.to_path_buf(),
+            dir: RwLock::new(None),
+        }
+    }
+
+    /// Opens the root again: whatever is at the path now (a share mounted since).
+    pub fn reopen(&self) -> io::Result<()> {
+        let dir = Dir::open_ambient_dir(&self.root, cap_std::ambient_authority())?;
+        *self.dir.write() = Some(Arc::new(dir));
+        Ok(())
+    }
+
+    /// Lets go of the root (so a share can be unmounted), until [`Self::reopen`].
+    pub fn close(&self) {
+        *self.dir.write() = None;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.dir.read().is_some()
+    }
+
+    /// Whether the folder at the root's path is no longer the one open: a share mounted or unmounted there since
+    /// it was opened (another device or inode), or nothing there at all.
+    pub fn path_changed(&self) -> bool {
+        let Ok(now) = std::fs::metadata(&self.root) else {
+            return true;
+        };
+        match self.stat("") {
+            Ok(Some(open)) => {
+                use std::os::unix::fs::MetadataExt as _;
+                (open.dev, open.ino) != (now.dev(), now.ino())
+            }
+            _ => true,
+        }
+    }
+
+    fn dir(&self) -> io::Result<Arc<Dir>> {
+        self.dir
+            .read()
+            .clone()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, Offline))
     }
 
     /// The stat of an entry, without following a final symlink. `None` for symlinks and special files.
     pub fn stat(&self, rel: &str) -> io::Result<Option<Stat>> {
-        let m = self.dir.symlink_metadata(p(rel))?;
+        let m = self.dir()?.symlink_metadata(p(rel))?;
         if m.file_type().is_symlink() || !(m.is_dir() || m.is_file()) {
             return Ok(None);
         }
@@ -97,13 +167,13 @@ impl LibFs {
     }
 
     pub fn exists(&self, rel: &str) -> bool {
-        self.dir.symlink_metadata(p(rel)).is_ok()
+        self.dir().is_ok_and(|d| d.symlink_metadata(p(rel)).is_ok())
     }
 
     /// A folder's children: (name, stat), skipping symlinks and special files.
     pub fn list(&self, rel: &str) -> io::Result<Vec<(String, Stat)>> {
         let mut out = Vec::new();
-        for e in self.dir.read_dir(p(rel))? {
+        for e in self.dir()?.read_dir(p(rel))? {
             let e = e?;
             let Ok(name) = e.file_name().into_string() else {
                 continue;
@@ -121,13 +191,13 @@ impl LibFs {
     }
 
     pub fn open_file(&self, rel: &str) -> io::Result<std::fs::File> {
-        Ok(self.dir.open(p(rel))?.into_std())
+        Ok(self.dir()?.open(p(rel))?.into_std())
     }
 
     /// A new, empty file, failing if `rel` exists.
     pub fn create_new(&self, rel: &str) -> io::Result<std::fs::File> {
         Ok(self
-            .dir
+            .dir()?
             .open_with(p(rel), OpenOptions::new().write(true).create_new(true))?
             .into_std())
     }
@@ -135,7 +205,7 @@ impl LibFs {
     /// An existing file opened for writing in place (never created, never truncated).
     pub fn open_write(&self, rel: &str) -> io::Result<std::fs::File> {
         Ok(self
-            .dir
+            .dir()?
             .open_with(p(rel), OpenOptions::new().write(true))?
             .into_std())
     }
@@ -160,7 +230,7 @@ impl LibFs {
         let dir = parent_of(final_rel);
         let tmp = join(dir, &format!(".wp-{}.tmp", crate::util::random_id("")));
         let f = self
-            .dir
+            .dir()?
             .open_with(p(&tmp), OpenOptions::new().write(true).create_new(true))?;
         Ok((tmp, f.into_std()))
     }
@@ -170,9 +240,10 @@ impl LibFs {
     /// replaces: a hard link where the filesystem has them, else a rename that refuses to replace
     /// ([`Self::rename_new`]).
     pub fn publish_new(&self, tmp: &str, final_rel: &str) -> io::Result<()> {
-        match self.dir.hard_link(p(tmp), &self.dir, p(final_rel)) {
+        let dir = self.dir()?;
+        match dir.hard_link(p(tmp), &dir, p(final_rel)) {
             Ok(()) => {
-                let _ = self.dir.remove_file(p(tmp));
+                let _ = dir.remove_file(p(tmp));
                 Ok(())
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
@@ -181,24 +252,24 @@ impl LibFs {
     }
 
     pub fn remove_file(&self, rel: &str) -> io::Result<()> {
-        self.dir.remove_file(p(rel))
+        self.dir()?.remove_file(p(rel))
     }
 
     pub fn remove_all(&self, rel: &str) -> io::Result<()> {
-        let m = self.dir.symlink_metadata(p(rel))?;
+        let m = self.dir()?.symlink_metadata(p(rel))?;
         if m.is_dir() {
-            self.dir.remove_dir_all(p(rel))
+            self.dir()?.remove_dir_all(p(rel))
         } else {
-            self.dir.remove_file(p(rel))
+            self.dir()?.remove_file(p(rel))
         }
     }
 
     pub fn create_dir(&self, rel: &str) -> io::Result<()> {
-        self.dir.create_dir(p(rel))
+        self.dir()?.create_dir(p(rel))
     }
 
     pub fn create_dir_all(&self, rel: &str) -> io::Result<()> {
-        self.dir.create_dir_all(p(rel))
+        self.dir()?.create_dir_all(p(rel))
     }
 
     /// Renames within the library, failing with `AlreadyExists` if the target exists. The filesystem itself
@@ -210,8 +281,9 @@ impl LibFs {
         {
             use rustix::fs::{RenameFlags, renameat_with};
             use rustix::io::Errno;
-            let from_dir = self.dir.open_dir(p(parent_of(from)))?;
-            let to_dir = self.dir.open_dir(p(parent_of(to)))?;
+            let dir = self.dir()?;
+            let from_dir = dir.open_dir(p(parent_of(from)))?;
+            let to_dir = dir.open_dir(p(parent_of(to)))?;
             match renameat_with(
                 &from_dir,
                 name_of(from),
@@ -228,18 +300,19 @@ impl LibFs {
         if self.exists(to) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        self.dir.rename(p(from), &self.dir, p(to))
+        let dir = self.dir()?;
+        dir.rename(p(from), &dir, p(to))
     }
 
     /// Copies a file or a folder tree to `to` in `dest` (possibly another library). Same-filesystem copies use
     /// the platform's fastest path (clones/reflinks where the filesystem has them).
     pub fn copy_to(&self, from: &str, dest: &LibFs, to: &str) -> io::Result<()> {
-        if dest.exists(to) {
+        if dest.dir()?.symlink_metadata(p(to)).is_ok() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let m = self.dir.symlink_metadata(p(from))?;
+        let m = self.dir()?.symlink_metadata(p(from))?;
         if m.is_dir() {
-            dest.dir.create_dir(p(to))?;
+            dest.dir()?.create_dir(p(to))?;
             for (name, st) in self.list(from)? {
                 if name.starts_with('.') && !st.is_file && !st.is_dir {
                     continue;
@@ -251,19 +324,20 @@ impl LibFs {
             // Into a temporary file, then published without replacing anything.
             let (tmp, file) = dest.create_temp(to)?;
             drop(file);
+            let dest_dir = dest.dir()?;
             let res = self
-                .dir
-                .copy(p(from), &dest.dir, p(&tmp))
+                .dir()?
+                .copy(p(from), &dest_dir, p(&tmp))
                 .and_then(|_| dest.publish_new(&tmp, to));
             if res.is_err() {
-                let _ = dest.dir.remove_file(p(&tmp));
+                let _ = dest_dir.remove_file(p(&tmp));
             }
             res
         }
     }
 
     pub fn fsync_dir(&self, rel: &str) {
-        if let Ok(d) = self.dir.open(p(rel)) {
+        if let Ok(d) = self.dir().and_then(|d| d.open(p(rel))) {
             let _ = d.into_std().sync_all();
         }
     }

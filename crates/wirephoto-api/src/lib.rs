@@ -71,6 +71,10 @@ pub struct Library {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indexing: Option<Indexing>,
     pub watch: Watch,
+    /// Present while the library's storage is offline (a share not mounted), saying why: its entries are
+    /// listed as last indexed, and what needs the disk answers `503 storage-unavailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

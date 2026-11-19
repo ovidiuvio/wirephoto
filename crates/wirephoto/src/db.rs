@@ -210,6 +210,13 @@ impl Db {
             Ok(())
         })
     }
+
+    pub fn meta_delete(&self, k: &str) -> anyhow::Result<()> {
+        self.write(|t| {
+            t.execute("DELETE FROM meta WHERE k = ?", [k])?;
+            Ok(())
+        })
+    }
 }
 
 /// An entry as stored, with its parent's ID joined in.
