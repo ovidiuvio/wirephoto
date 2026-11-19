@@ -29,6 +29,8 @@ use crate::util;
 
 pub const LIBRARY: &str = "lib_collections";
 pub const ROOT: &str = "col_root";
+/// The By date tree: `col_date` › `col_date_2026` › `col_date_2026-10` › `col_date_2026-10-12`.
+pub const BY_DATE: &str = "col_date";
 
 pub fn is_virtual(id: &str) -> bool {
     id.starts_with("col_")
@@ -147,11 +149,137 @@ fn root(app: &App, p: &Principal) -> ApiResult<Entry> {
     })
 }
 
+/// The period a By date folder stands for: `""` (the tree's top), `2026`, `2026-10` or `2026-10-12`.
+fn date_of(id: &str) -> Option<&str> {
+    if id == BY_DATE {
+        return Some("");
+    }
+    let d = id.strip_prefix("col_date_")?;
+    let ok = match d.len() {
+        4 => d.chars().all(|c| c.is_ascii_digit()),
+        7 => chrono::NaiveDate::parse_from_str(&format!("{d}-01"), "%Y-%m-%d").is_ok(),
+        10 => chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok(),
+        _ => false,
+    };
+    ok.then_some(d)
+}
+
+fn photo_kinds() -> String {
+    format!(
+        "{}, {}, {}",
+        crate::kind::to_i64(Kind::Image),
+        crate::kind::to_i64(Kind::Raw),
+        crate::kind::to_i64(Kind::Video)
+    )
+}
+
+/// Days, months or years under `period`, with their counts, in what the caller may read.
+fn periods(app: &App, p: &Principal, period: &str) -> ApiResult<Vec<(String, u64)>> {
+    let libs = p.readable();
+    if libs.is_empty() {
+        return Ok(vec![]);
+    }
+    let len = match period.len() {
+        0 => 4,
+        4 => 7,
+        _ => 10,
+    };
+    let mut args: Vec<rusqlite::types::Value> =
+        libs.into_iter().map(rusqlite::types::Value::Text).collect();
+    args.push((period.len() as i64).into());
+    args.push(period.to_string().into());
+    let sql = format!(
+        "SELECT substr(e.taken_date, 1, {len}) AS d, COUNT(*) FROM entries e WHERE e.library IN ({}) AND e.trashed_at IS NULL
+         AND e.missing = 0 AND e.kind IN ({}) AND e.taken_date IS NOT NULL AND substr(e.taken_date, 1, ?) = ?
+         GROUP BY d ORDER BY d DESC",
+        vec!["?"; args.len() - 2].join(","),
+        photo_kinds()
+    );
+    Ok(app.db.read(|c| {
+        let mut st = c.prepare(&sql)?;
+        let rows = st
+            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    })?)
+}
+
+fn date_folder(id: &str, parent: &str, name: &str, path: &str, folders: u64, files: u64) -> Entry {
+    Entry {
+        id: id.into(),
+        library: LIBRARY.into(),
+        parent: Some(parent.into()),
+        kind: Kind::Folder,
+        name: name.into(),
+        path: path.into(),
+        mime: None,
+        size: None,
+        modified: util::rfc3339_ns(0),
+        etag: format!("d{folders}-{files}"),
+        sha256: None,
+        media: None,
+        trashed: None,
+        urls: None,
+        counts: Some(Counts { folders, files }),
+        is_virtual: Some(true),
+        annotations: None,
+        albums: None,
+        item: None,
+    }
+}
+
+fn date_parent(period: &str) -> String {
+    match period.len() {
+        0 => ROOT.into(),
+        4 => BY_DATE.into(),
+        _ => format!("col_date_{}", &period[..period.len() - 3]),
+    }
+}
+
+fn date_entry(app: &App, p: &Principal, period: &str) -> ApiResult<Entry> {
+    let id = if period.is_empty() {
+        BY_DATE.to_string()
+    } else {
+        format!("col_date_{period}")
+    };
+    let path = if period.is_empty() {
+        "/By date".to_string()
+    } else {
+        let mut parts = vec!["/By date".to_string(), period[..4].to_string()];
+        if period.len() >= 7 {
+            parts.push(period[..7].to_string());
+        }
+        if period.len() == 10 {
+            parts.push(period.to_string());
+        }
+        parts.join("/")
+    };
+    let name = if period.is_empty() { "By date" } else { period };
+    let (folders, files) = if period.len() == 10 {
+        (0, periods(app, p, period)?.first().map_or(0, |x| x.1))
+    } else {
+        (periods(app, p, period)?.len() as u64, 0)
+    };
+    Ok(date_folder(
+        &id,
+        &date_parent(period),
+        name,
+        &path,
+        folders,
+        files,
+    ))
+}
+
 /// `GET /v1/entries/col_…`.
 pub fn get(app: &App, p: &Principal, id: &str) -> ApiResult<Entry> {
     check(p)?;
     if id == ROOT {
         return root(app, p);
+    }
+    if let Some(period) = date_of(id) {
+        return date_entry(app, p, period);
     }
     let c = collections::visible(app, p, id)?;
     folder(app, p, &c)
@@ -191,7 +319,24 @@ pub fn list(
         Ok(Page { items, next: None })
     };
     if parent == ROOT {
-        return Ok(Some(children(None)?));
+        let mut page = children(None)?;
+        page.items.insert(0, date_entry(app, p, "")?);
+        return Ok(Some(page));
+    }
+    if let Some(period) = date_of(&parent) {
+        if period.len() < 10 {
+            let items = periods(app, p, period)?
+                .into_iter()
+                .map(|(d, n)| {
+                    let id = format!("col_date_{d}");
+                    let path = format!("{}/{d}", date_entry_path(period));
+                    // A year or month counts the photos under it, as a day does.
+                    date_folder(&id, &parent, &d, &path, 0, n)
+                })
+                .collect();
+            return Ok(Some(Page { items, next: None }));
+        }
+        return Ok(Some(day_items(app, p, period, sort, limit, cursor)?));
     }
     let c = collections::visible(app, p, &parent)?;
     if c.kind == ColKind::Set {
@@ -208,6 +353,93 @@ pub fn list(
         e.item = None;
     }
     Ok(Some(Page { items, next }))
+}
+
+fn date_entry_path(period: &str) -> String {
+    let mut parts = vec!["/By date".to_string()];
+    if period.len() >= 4 {
+        parts.push(period[..4].to_string());
+    }
+    if period.len() >= 7 {
+        parts.push(period[..7].to_string());
+    }
+    parts.join("/")
+}
+
+/// A day's photos in the By date tree: the real entries, as `GET /v1/entries?all=true&takenOn=` lists them.
+fn day_items(
+    app: &App,
+    p: &Principal,
+    day: &str,
+    sort: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> ApiResult<Page<Entry>> {
+    let libs = p.readable();
+    if libs.is_empty() {
+        return Ok(Page {
+            items: vec![],
+            next: None,
+        });
+    }
+    let limit = limit
+        .unwrap_or(PAGE_DEFAULT)
+        .clamp(1, super::entries::PAGE_MAX);
+    let s = sort.unwrap_or("taken");
+    let (name, desc) = s.strip_prefix('-').map(|n| (n, true)).unwrap_or((s, false));
+    let expr = match name {
+        "name" => "e.name",
+        "size" => "e.size",
+        "modified" => "e.mtime_ns",
+        _ => "e.sort_taken",
+    };
+    let mut args: Vec<rusqlite::types::Value> =
+        libs.into_iter().map(rusqlite::types::Value::Text).collect();
+    let mut wh = vec![
+        format!("e.library IN ({})", vec!["?"; args.len()].join(",")),
+        "e.trashed_at IS NULL AND e.missing = 0".to_string(),
+        format!("e.kind IN ({})", photo_kinds()),
+        "e.taken_date = ?".to_string(),
+    ];
+    args.push(day.to_string().into());
+    if let Some(c) = cursor {
+        let (v, rowid) =
+            super::entries::decode_cursor(c).ok_or_else(|| ApiError::invalid("bad cursor"))?;
+        wh.push(format!(
+            "({expr}, e.rowid) {} (?, ?)",
+            if desc { "<" } else { ">" }
+        ));
+        args.push(v);
+        args.push(rowid.into());
+    }
+    let dir = if desc { "DESC" } else { "ASC" };
+    let sql = format!(
+        "SELECT {ENTRY_COLS}, {expr} FROM {ENTRY_FROM} WHERE {} ORDER BY {expr} {dir}, e.rowid {dir} LIMIT {}",
+        wh.join(" AND "),
+        limit + 1
+    );
+    app.db
+        .read(|c| {
+            let mut st = c.prepare(&sql)?;
+            let mut rows: Vec<(EntryRow, rusqlite::types::Value)> = st
+                .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                    Ok((EntryRow::from_row(r)?, r.get(crate::db::ENTRY_COL_COUNT)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            let next = if rows.len() > limit as usize {
+                rows.truncate(limit as usize);
+                rows.last()
+                    .map(|(r, v)| super::entries::encode_cursor(v, r.rowid))
+            } else {
+                None
+            };
+            let items = rows
+                .iter()
+                .map(|(r, _)| to_api(app, c, r, p))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Page { items, next })
+        })
+        .map_err(ApiError::from)
 }
 
 /// The clients' upload dedup asks `lib_collections` for a hash: it is looked up across every library the caller
@@ -255,6 +487,12 @@ fn lookup(app: &App, p: &Principal, sha: &str, size: Option<u64>) -> ApiResult<P
 
 fn writable_album(app: &App, p: &Principal, id: &str) -> ApiResult<Col> {
     check(p)?;
+    if date_of(id).is_some() {
+        return Err(ApiError::conflict(
+            "the By date folders show photos by the day they were taken: nothing can be put in them",
+        )
+        .code("read-only-collection"));
+    }
     if id == ROOT {
         return Err(
             ApiError::conflict("the Albums folder holds albums: make one with New folder")
@@ -306,6 +544,12 @@ pub fn create(
     copy_of: Option<String>,
 ) -> ApiResult<Entry> {
     check(p)?;
+    if date_of(parent).is_some() {
+        return Err(ApiError::conflict(
+            "the By date folders show photos by the day they were taken: nothing can be put in them",
+        )
+        .code("read-only-collection"));
+    }
     match (copy_of, kind) {
         (Some(src), _) => {
             let c = writable_album(app, p, parent)?;
@@ -353,6 +597,10 @@ pub fn patch(
     m: &serde_json::Map<String, serde_json::Value>,
 ) -> ApiResult<Entry> {
     check(p)?;
+    if date_of(id).is_some() {
+        return Err(ApiError::conflict("the By date folders cannot be changed")
+            .code("read-only-collection"));
+    }
     if id == ROOT {
         return Err(
             ApiError::conflict("the Albums folder cannot be changed").code("read-only-collection")
@@ -387,6 +635,10 @@ pub fn patch(
 /// `DELETE /v1/entries/col_…`: to the album trash.
 pub fn delete(app: &App, p: &Principal, id: &str) -> ApiResult<()> {
     check(p)?;
+    if date_of(id).is_some() {
+        return Err(ApiError::conflict("the By date folders cannot be changed")
+            .code("read-only-collection"));
+    }
     if id == ROOT {
         return Err(
             ApiError::conflict("the Albums folder cannot be deleted").code("read-only-collection")

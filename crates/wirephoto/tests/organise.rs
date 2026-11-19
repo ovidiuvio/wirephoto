@@ -851,7 +851,48 @@ async fn albums_appear_as_folders_only_to_keys_that_ask() {
         .await;
     let mut n = names(&v);
     n.sort();
-    assert_eq!(n, ["All", "Lisbon 2026"]);
+    assert_eq!(n, ["All", "By date", "Lisbon 2026"]);
+    // The By date tree: years, months, days, then the day's real photos.
+    let v = t.get_as(&t.folders, "/v1/entries?parent=col_date").await;
+    assert_eq!(v["items"][0]["id"], "col_date_2026");
+    let v = t
+        .get_as(&t.folders, "/v1/entries?parent=col_date_2026")
+        .await;
+    assert_eq!(v["items"][0]["id"], "col_date_2026-10");
+    let v = t
+        .get_as(&t.folders, "/v1/entries?parent=col_date_2026-10")
+        .await;
+    let days: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(days, ["2026-10-15", "2026-10-12"]);
+    assert_eq!(v["items"][1]["counts"]["files"], 2);
+    let v = t
+        .get_as(&t.folders, "/v1/entries?parent=col_date_2026-10-12")
+        .await;
+    assert_eq!(names(&v), ["a.jpg", "b.jpg"]);
+    let day = t
+        .get_as(&t.folders, "/v1/entries/col_date_2026-10-12")
+        .await;
+    assert_eq!(day["path"], "/By date/2026/2026-10/2026-10-12");
+    let (s, v) = t
+        .call(
+            "POST",
+            "/v1/entries",
+            &t.folders,
+            Some(json!({"parent": "col_date_2026", "copyOf": a})),
+        )
+        .await;
+    assert_eq!(
+        (s.as_u16(), v["code"].as_str()),
+        (409, Some("read-only-collection"))
+    );
+    let v = t
+        .get_as(&t.folders, "/v1/entries?parent=col_root&sort=name")
+        .await;
     assert!(
         v["items"]
             .as_array()
