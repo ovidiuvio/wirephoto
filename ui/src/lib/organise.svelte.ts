@@ -180,3 +180,11 @@ export function patchAnnotations(list: Iterable<Entry>, obj: { entry: string } &
     e.annotations = { ...annOf(e), ...rest } as Annotations;
   }
 }
+
+/** A cover's focal point ("x,y", each 0–1) as CSS object-position; the centre when unset. */
+export function focusPos(focus: unknown): string {
+  const m = /^\s*([\d.]+)\s*,\s*([\d.]+)\s*$/.exec(typeof focus === 'string' ? focus : '');
+  if (!m) return '50% 50%';
+  const c = (v: string) => Math.max(0, Math.min(100, parseFloat(v) * 100)).toFixed(1) + '%';
+  return c(m[1]) + ' ' + c(m[2]);
+}

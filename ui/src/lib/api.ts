@@ -171,6 +171,15 @@ export interface Share {
   url?: string;
 }
 
+export interface Session {
+  id: string;
+  created: string;
+  lastSeen: string;
+  agent?: string | null;
+  address?: string | null;
+  current: boolean;
+}
+
 export interface SettingItem {
   key: string;
   value: unknown;
@@ -479,6 +488,21 @@ export const api = {
   resume: () => post<{ paused: boolean }>('/v1/admin/resume'),
   tls: () => get<{ enabled: boolean; subject?: string; issuer?: string; notBefore?: string; notAfter?: string; reloadable?: boolean }>('/v1/admin/tls'),
   putTls: (cert: string, key: string) => call<{ subject?: string; notAfter?: string }>('PUT', '/v1/admin/tls', { body: { cert, key } }),
+
+  // ---- sessions, people, storage, backups ----
+  sessions: () => get<{ items: Session[] }>('/auth/sessions'),
+  endSession: (id: string) => del<null>('/auth/sessions/' + encodeURIComponent(id)),
+  endOtherSessions: () => post<{ ended: number }>('/auth/sessions/end-others'),
+  userSessions: (user: string) => get<{ items: Session[] }>('/v1/admin/users/' + encodeURIComponent(user) + '/sessions'),
+  endUserSessions: (user: string) => del<{ ended: number }>('/v1/admin/users/' + encodeURIComponent(user) + '/sessions'),
+  people: () => get<{ items: { id: string; name: string; display: string }[] }>('/v1/people'),
+  libraryStorage: (id: string) =>
+    get<{ byKind: { kind: string; files: number; bytes: number }[]; byYear: { year: string; files: number; bytes: number }[]; largestFolders: { id: string; path: string; files: number; bytes: number }[]; trash: { files: number; bytes: number } }>(
+      '/v1/admin/libraries/' + encodeURIComponent(id) + '/storage',
+    ),
+  rescan: (id: string) => post<null>('/v1/admin/libraries/' + encodeURIComponent(id) + '/rescan'),
+  backups: () => get<{ items: { name: string; size: number; created: string }[]; keep?: number }>('/v1/admin/backups'),
+  makeBackup: () => post<{ name: string; size?: number; created?: string }>('/v1/admin/backups'),
 
   status: () => get<any>('/v1/admin/status'),
   keys: (admin: boolean) => get<{ items: Key[] }>(admin ? '/v1/admin/keys' : '/v1/keys'),

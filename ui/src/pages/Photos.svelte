@@ -97,7 +97,7 @@
         }
         // Restored or new here: placed in their days.
         const have = new Set(m.days.flatMap((d) => d.items || []).map((e) => e.id));
-        for (const e of now) if (!e.trashed && !have.has(e.id)) m.apply(e, 'created');
+        for (const e of now) if (!e.trashed && !have.has(e.id)) m.addIfNew(e);
       } catch {
         /* the next event tries again */
       }

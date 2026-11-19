@@ -6,7 +6,7 @@
   import Modal from './Modal.svelte';
   import { api, isMissing, type Entry, type Library } from '../lib/api';
   import { bytes, isoDay, plural } from '../lib/format';
-  import { isMine, libraryById, writable } from '../lib/session.svelte';
+  import { feature, isMine, libraryById, writable } from '../lib/session.svelte';
   import { fail, toast } from '../lib/toast.svelte';
   import { ui } from '../lib/ui.svelte';
   import { readDrop, readPicked, type Picked } from '../lib/upload/files';
@@ -16,7 +16,7 @@
   const startFolder = ui.upload?.folder || null;
 
   const album = ui.upload?.album || null;
-  let target = $state<'default' | 'here' | 'other' | 'album'>(album ? 'album' : startFolder ? 'here' : 'default');
+  let target = $state<'default' | 'here' | 'other' | 'album' | 'newalbum'>(album ? 'album' : startFolder ? 'here' : 'default');
   // Into an album: its landing folder, or a folder named after it in the uploader's own (POST /v1/uploads/target).
   let albumDest = $state<Dest | null>(null);
   let albumError = $state('');
@@ -87,6 +87,8 @@
     }
     if (target === 'default') return fallback;
     if (target === 'album') return albumDest;
+    // A new album: made when the upload starts (its landing folder is decided then).
+    if (target === 'newalbum' && newAlbum.trim()) return { folder: null, library: null, where: 'the new album ' + newAlbum.trim() };
     return null;
   });
 
@@ -114,11 +116,24 @@
     ui.upload = null;
   }
 
+  let newAlbum = $state('');
+
   async function start() {
     if (!dest || !picked.length) return;
     busy = true;
     try {
-      const job = await upload(picked, $state.snapshot(dest) as Dest);
+      let d = $state.snapshot(dest) as Dest;
+      if (target === 'newalbum') {
+        const c = await api.createCollection({ kind: 'album', name: newAlbum.trim() });
+        try {
+          const t = await api.uploadTarget({ collection: c.id });
+          d = { folder: t.folder, library: t.library, collection: c.id, where: c.name };
+        } catch (e) {
+          await api.trashCollection(c.id).catch(() => {});
+          throw e;
+        }
+      }
+      const job = await upload(picked, d);
       toast({ kind: 'info', title: 'Uploading ' + what, message: 'To ' + job.where + ' · they appear as each one finishes.', action: { label: 'Show', run: () => { ui.drawer = true; } } });
       close();
     } catch (e) {
@@ -180,7 +195,15 @@
     <button class="preset" class:on={target === 'other'} type="button" onclick={() => (target = 'other')}>
       <span class="pt"><Icon name="folder" /></span><b>A folder…</b><span class="sub">Any folder in a library you may write</span>
     </button>
+    {#if feature('collections')}
+      <button class="preset" class:on={target === 'newalbum'} type="button" onclick={() => (target = 'newalbum')}>
+        <span class="pt"><Icon name="plus" /></span><b>New album…</b><span class="sub">Made now and filled as the photos arrive, in a folder named after it in your uploads</span>
+      </button>
+    {/if}
   </div>
+  {#if target === 'newalbum'}
+    <div class="field"><label for="up-na">Album name</label><input id="up-na" class="inp" type="text" maxlength="200" bind:value={newAlbum} placeholder="Lisbon, October 2026" /></div>
+  {/if}
   {#if target === 'other'}
     <div class="picker">
       <div style="display: flex; gap: 8px; align-items: center">

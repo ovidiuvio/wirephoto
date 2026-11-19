@@ -257,7 +257,8 @@ export class TimelineModel {
           d.items = d.items.filter((x) => x.id !== e.id);
           d.count = d.items.length;
         } else {
-          d.items = d.items.map((x) => (x.id === e.id ? e : x));
+          // What the listing carried and a change does not (annotations, album count) is kept.
+          d.items = d.items.map((x) => (x.id === e.id ? { ...e, annotations: e.annotations ?? x.annotations, albums: e.albums ?? x.albums } : x));
           return;
         }
         changed = true;
@@ -283,6 +284,18 @@ export class TimelineModel {
       this.days = this.days.filter((d) => d.count > 0 || !d.items);
       this.total = this.days.reduce((s, d) => s + d.count, 0);
     }
+  }
+
+  /**
+   * A photo seen in a folder listing that the grid does not show: placed if its day is loaded (or new). A day only
+   * counted, not loaded, already counts it.
+   */
+  addIfNew(e: Entry) {
+    if (!isPhoto(e) || e.trashed) return;
+    const d = this.days.find((x) => x.key === keyOf(e));
+    if (d && !d.items) return;
+    if (d?.items?.some((x) => x.id === e.id)) return;
+    this.apply(e, 'created');
   }
 
   /** Photos trashed from here: out of the grid at once. */

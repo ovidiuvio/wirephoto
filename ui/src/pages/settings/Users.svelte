@@ -6,6 +6,7 @@
   import Avatar from '../../components/Avatar.svelte';
   import Modal from '../../components/Modal.svelte';
   import UsageBar from '../../components/UsageBar.svelte';
+  import Sessions from '../../components/Sessions.svelte';
   import { api, type AdminUser, type Role } from '../../lib/api';
   import { ago, bytes, parseSize } from '../../lib/format';
   import { isOwner, session } from '../../lib/session.svelte';
@@ -202,6 +203,8 @@
       {/if}
       <div class="field"><label for="e-q">Quota</label><input id="e-q" class="inp" type="text" bind:value={edit.quota} placeholder="None" /></div>
       <UsageBar used={usage[edit.u.id] || 0} quota={parseSize(edit.quota)} />
+      <span class="flabel">Signed in</span>
+      <Sessions user={edit.u.id} />
       {#if edit.error}<div class="note err"><Icon name="alert" /><span>{edit.error}</span></div>{/if}
       <div class="mfoot"><button class="btn" type="button" onclick={() => (edit = null)}>Cancel</button><button class="btn pri" type="submit" disabled={edit.busy}>Save</button></div>
     </form>

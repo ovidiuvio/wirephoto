@@ -6,6 +6,7 @@
   import Modal from '../../components/Modal.svelte';
   import UsageBar from '../../components/UsageBar.svelte';
   import FolderPicker from '../../components/FolderPicker.svelte';
+  import Sessions from '../../components/Sessions.svelte';
   import { ACCENTS, saveAccent, savedAccent } from '../../lib/accent';
   import { api, type Entry, type Usage } from '../../lib/api';
   import { navigate } from '../../lib/router.svelte';
@@ -115,6 +116,9 @@
     </div>
   {/if}
 </div>
+
+<h2 class="h2">Where you are signed in</h2>
+<Sessions />
 
 <h2 class="h2">Appearance <span class="t3" style="font-weight: 400; font-size: 12px">· yours, on every device</span></h2>
 <div class="card">

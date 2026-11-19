@@ -9,6 +9,9 @@
   import { navigate } from '../lib/router.svelte';
   import { fail, toast } from '../lib/toast.svelte';
   import { ui } from '../lib/ui.svelte';
+  import FolderPicker from './FolderPicker.svelte';
+  import { selection } from '../lib/selection.svelte';
+  import { libraryById, session } from '../lib/session.svelte';
 
   const d = ui.dialog!;
   const entries: Entry[] = d.entries;
@@ -147,6 +150,80 @@
     }
   }
 
+  // ---- Move to… / Copy to… (1.3) ---------------------------------------------------------------------------------
+  let moveTo = $state<Entry | null>(null);
+  let moveError = $state('');
+  // Moving stays within a library (the server answers 409 otherwise); known only when all come from one library.
+  const sameLib = $derived(moveTo ? entries.every((e) => e.library === moveTo!.library) : null);
+
+  async function batched(reqs: { method: string; path: string; body?: unknown }[]) {
+    const limit = session.info?.limits?.batch || 100;
+    const out: { status: number; body: any }[] = [];
+    for (let i = 0; i < reqs.length; i += limit) out.push(...(await api.batch(reqs.slice(i, i + limit))).responses);
+    return out;
+  }
+
+  async function moveOrCopy(op: 'move' | 'copy') {
+    const to = moveTo;
+    if (!to) return;
+    busy = true;
+    moveError = '';
+    const where = (libraryById(to.library)?.name || '') + (to.path === '/' ? '' : to.path.replace(/\//g, ' › '));
+    try {
+      const from = new Map(entries.map((e) => [e.id, e.parent!]));
+      const res = await batched(
+        entries.map((e) =>
+          op === 'move'
+            ? { method: 'PATCH', path: '/v1/entries/' + encodeURIComponent(e.id), body: { parent: to.id } }
+            : { method: 'POST', path: '/v1/entries', body: { parent: to.id, copyOf: e.id } },
+        ),
+      );
+      const ok = new Set<string>();
+      const failed: string[] = [];
+      res.forEach((r, i) => {
+        if (r.status < 300) {
+          ok.add(entries[i].id);
+          if (op === 'move' && r.body?.id) Object.assign(entries[i], r.body);
+        } else failed.push(r.body?.detail || r.body?.title || 'status ' + r.status);
+      });
+      if (!ok.size) {
+        moveError = failed[0] || 'Nothing could be ' + (op === 'move' ? 'moved' : 'copied') + '.';
+        busy = false;
+        return;
+      }
+      close();
+      if (op === 'move') {
+        for (const id of ok) selection.delete(id);
+        d.moved?.(ok, false);
+      }
+      toast({
+        title: (op === 'move' ? 'Moved ' : 'Copied ') + plural(ok.size, 'photo') + ' to ' + where,
+        message: failed.length ? failed.length + ' could not be: ' + failed[0] : op === 'copy' ? 'The copies are new files; the originals stay.' : 'Their albums and ratings went with them.',
+        action:
+          op === 'move'
+            ? {
+                label: 'Undo',
+                run: async () => {
+                  try {
+                    const back = await batched([...ok].map((id) => ({ method: 'PATCH', path: '/v1/entries/' + encodeURIComponent(id), body: { parent: from.get(id) } })));
+                    back.forEach((r, i) => {
+                      const e = entries.find((x) => x.id === [...ok][i]);
+                      if (e && r.status < 300 && r.body?.id) Object.assign(e, r.body);
+                    });
+                    d.moved?.(ok, true);
+                  } catch (err) {
+                    fail('Could not undo', err);
+                  }
+                },
+              }
+            : { label: 'Show', run: () => navigate('/folders/' + to.id) },
+      });
+    } catch (e) {
+      moveError = (e as Error).message;
+      busy = false;
+    }
+  }
+
   // ---- Keywords -----------------------------------------------------------------------------------------------
   let tree = $state<Keyword[]>([]);
   let kwText = $state('');
@@ -185,7 +262,18 @@
   }
 </script>
 
-{#if d.kind === 'albums'}
+{#if d.kind === 'move'}
+  <Modal title={'Move or copy ' + (entries.length === 1 ? '“' + entries[0].name + '”' : plural(entries.length, 'photo'))} onclose={close} width={560}>
+    <p class="hint" style="margin: 0">Into a folder of a library you may write. A taken name gets the next free one; nothing is overwritten. Moving works within a library; copying works across libraries too, and is instant where the disk shares blocks.</p>
+    <FolderPicker bind:value={moveTo} />
+    {#if moveError}<div class="note err"><Icon name="alert" /><span>{moveError}</span></div>{/if}
+    <div class="mfoot">
+      <button class="btn" type="button" onclick={close}>Cancel</button>
+      <button class="btn" type="button" disabled={busy || !moveTo} onclick={() => moveOrCopy('copy')}><Icon name="copy" size={14} />Copy here</button>
+      <button class="btn pri" type="button" disabled={busy || !moveTo || sameLib === false} title={sameLib === false ? 'Moving goes within one library: copy across libraries' : ''} onclick={() => moveOrCopy('move')}><Icon name="folder" size={14} />Move here</button>
+    </div>
+  </Modal>
+{:else if d.kind === 'albums'}
   <Modal title={'Add ' + (entries.length === 1 ? '“' + entries[0].name + '”' : n(entries.length) + ' photos') + ' to albums'} onclose={close}>
     <p class="hint" style="margin: 0">A photo can be in any number of albums: ticking one adds a reference, never a copy. Ticked albums hold every selected photo; half-ticked, some of them.</p>
     {#if albums && albums.length > 6}<input class="inp" type="search" placeholder="Find an album" bind:value={filter} aria-label="Find an album" />{/if}

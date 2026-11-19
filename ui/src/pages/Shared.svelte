@@ -3,6 +3,7 @@
   // what they share themselves (people and links, views and downloads), revoked in one click.
   import Icon from '../components/Icon.svelte';
   import ShareDialog from '../components/ShareDialog.svelte';
+  import Mosaic from '../components/Mosaic.svelte';
   import { api, type Collection, type Share, type ShareRole } from '../lib/api';
   import { n, plural, shortDate } from '../lib/format';
   import { router, setQuery } from '../lib/router.svelte';
@@ -85,7 +86,7 @@
         <div class="acards">
           {#each withMe as c (c.id)}
             <a class="acard" href={c.kind === 'set' ? '/albums?set=' + c.id : '/albums/' + c.id}>
-              <div class="mos" style:background-color={c.cover?.color || undefined}>{#if cover(c)}<img src={cover(c)} alt="" loading="lazy" />{:else}<Icon name={c.kind === 'set' ? 'folder' : 'albums'} size={20} />{/if}</div>
+              <Mosaic {c} />
               <div class="nm"><span class="ell">{c.name}</span></div>
               <div class="mt">{c.kind === 'set' ? 'Set' : plural(c.count, 'photo')} · from {c.sharedBy.name || c.owner.name} · {ROLE[c.role] || c.role}</div>
             </a>
@@ -127,6 +128,9 @@
 {/if}
 
 <style>
+  .acard:hover :global(.mos) {
+    transform: translateY(-2px);
+  }
   .acards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
@@ -137,25 +141,6 @@
     flex-direction: column;
     gap: 6px;
     min-width: 0;
-  }
-  .mos {
-    aspect-ratio: 4 / 3;
-    border-radius: 6px;
-    overflow: hidden;
-    background: var(--bg-tertiary);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-3);
-    transition: transform var(--medium);
-  }
-  .acard:hover .mos {
-    transform: translateY(-2px);
-  }
-  .mos img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .nm {
     font-size: 13px;

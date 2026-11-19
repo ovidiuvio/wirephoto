@@ -22,7 +22,7 @@
   import { previewUrl } from '../lib/api';
   import { estimateHeight, firstVisible, GAP, HEADER, justify, PAD, previewSize, type Box } from '../lib/layout';
   import { badge } from '../lib/format';
-  import { extend, selection, selectAll, toggle } from '../lib/selection.svelte';
+  import { clear as clearSelection, extend, selection, selectAll, toggle } from '../lib/selection.svelte';
   import { setRowHeight, ui } from '../lib/ui.svelte';
   import { annotate, labelColor, labelName } from '../lib/organise.svelte';
   import { feature } from '../lib/session.svelte';
@@ -266,14 +266,72 @@
     dragIds = [];
   }
 
+  // ---- the lasso (1.3): drag over the grid's ground to select what it touches; Shift or Ctrl/⌘ adds ----
+  let canvas: HTMLDivElement | undefined = $state();
+  let lasso = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  let lassoBase: Map<string, Entry> | null = null;
+  let lassoMoved = false;
+  let autoScroll = 0;
+  function at(e: PointerEvent) {
+    const r = canvas!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+  function lassoDown(e: PointerEvent) {
+    if (e.button !== 0 || e.pointerType !== 'mouse' || !canvas) return;
+    const t = e.target as HTMLElement;
+    // Only on the grid's own ground (between cells, beside rows, on day headers), never on what sits above the grid.
+    if (t.closest('.cell, button, a, input') || (t !== canvas && !t.closest('.dayh, .dayph'))) return;
+    const p = at(e);
+    lassoBase = e.shiftKey || e.ctrlKey || e.metaKey ? new Map(selection) : new Map();
+    lassoMoved = false;
+    lasso = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+    scroller?.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+  function lassoMove(e: PointerEvent) {
+    if (!lasso || !canvas || !scroller) return;
+    const p = at(e);
+    lasso.x1 = p.x;
+    lasso.y1 = p.y;
+    if (!lassoMoved && Math.abs(lasso.x1 - lasso.x0) + Math.abs(lasso.y1 - lasso.y0) < 6) return;
+    lassoMoved = true;
+    // Near the top or bottom edge, the grid scrolls on.
+    const r = scroller.getBoundingClientRect();
+    clearInterval(autoScroll);
+    const edge = e.clientY < r.top + 40 ? -1 : e.clientY > r.bottom - 40 ? 1 : 0;
+    if (edge) autoScroll = window.setInterval(() => scroller && (scroller.scrollTop += edge * 18), 30);
+    const x0 = Math.min(lasso.x0, lasso.x1);
+    const x1 = Math.max(lasso.x0, lasso.x1);
+    const y0 = Math.min(lasso.y0, lasso.y1);
+    const y1 = Math.max(lasso.y0, lasso.y1);
+    const hit = new Map(lassoBase);
+    for (const b of blocks) {
+      if (!b.boxes || !b.g.items || b.top > y1 || b.top + b.height < y0) continue;
+      for (const it of b.g.items) {
+        const bx = b.boxes.get(it.id);
+        if (bx && bx.x < x1 && bx.x + bx.w > x0 && b.top + bx.y < y1 && b.top + bx.y + bx.h > y0) hit.set(it.id, it);
+      }
+    }
+    clearSelection();
+    for (const [id, it] of hit) selection.set(id, it);
+  }
+  function lassoUp() {
+    clearInterval(autoScroll);
+    // A click on the ground (no drag) without a modifier clears the selection.
+    if (lasso && !lassoMoved && lassoBase && !lassoBase.size && selection.size) clearSelection();
+    lasso = null;
+    lassoBase = null;
+  }
+
   function loaded(ev: Event) {
     (ev.currentTarget as HTMLImageElement).classList.add('in');
   }
 </script>
 
 <div class="gwrap" class:selecting>
-  <div class="gscroll" bind:this={scroller} bind:clientWidth={width} bind:clientHeight={vh} onscroll={onscroll} onwheel={wheel}>
-    <div class="gcanvas" style:height="{total}px">
+  <div class="gscroll" bind:this={scroller} bind:clientWidth={width} bind:clientHeight={vh} onscroll={onscroll} onwheel={wheel} onpointerdown={lassoDown} onpointermove={lassoMove} onpointerup={lassoUp} onpointercancel={lassoUp} role="presentation">
+    <div class="gcanvas" bind:this={canvas} style:height="{total}px">
+      {#if lasso}<div class="lasso" style:left="{Math.min(lasso.x0, lasso.x1)}px" style:top="{Math.min(lasso.y0, lasso.y1)}px" style:width="{Math.abs(lasso.x1 - lasso.x0)}px" style:height="{Math.abs(lasso.y1 - lasso.y0)}px"></div>{/if}
       {#if top}<div bind:this={topEl}>{@render top()}</div>{/if}
       {#each shown as b (b.g.key)}
         {#if headers}
@@ -335,6 +393,14 @@
 </div>
 
 <style>
+  .lasso {
+    position: absolute;
+    z-index: 6;
+    border: 1px solid rgba(var(--accent-rgb), 0.9);
+    background: rgba(var(--accent-rgb), 0.12);
+    border-radius: 2px;
+    pointer-events: none;
+  }
   .cell.dropl,
   .cell.dropr {
     overflow: visible;

@@ -6,18 +6,24 @@
   import Modal from './Modal.svelte';
   import { api, type AdminUser, type LinkOptions, type Share, type ShareAllow, type ShareRole } from '../lib/api';
   import { n, shortDate } from '../lib/format';
-  import { isAdmin } from '../lib/session.svelte';
+  import { isAdmin, session } from '../lib/session.svelte';
   import { fail, toast } from '../lib/toast.svelte';
   import { qrPath } from '../lib/qr';
 
   let { target, kind, name, onclose }: { target: string; kind: 'album' | 'smart' | 'set' | 'folder'; name: string; onclose: () => void } = $props();
 
-  const people = $derived(kind === 'album' || kind === 'set');
+  const people = $derived(kind !== 'folder');
   let shares = $state<Share[] | null>(null);
   let error = $state('');
   let busy = $state(false);
   let users = $state<AdminUser[]>([]);
-  if (isAdmin()) api.users().then((r) => (users = r.items.filter((u) => !u.disabled)), () => {});
+  // Whom one may share with: everyone with an account (GET /v1/people), or the admin list on older servers.
+  api.people().then(
+    (r) => (users = r.items.map((u) => ({ ...u, role: 'member', created: 0, disabled: false, invited: false }) as AdminUser)),
+    () => {
+      if (isAdmin()) api.users().then((r) => (users = r.items.filter((u) => !u.disabled)), () => {});
+    },
+  );
 
   async function load() {
     try {
@@ -166,7 +172,7 @@
 
 <Modal onclose={onclose} width={820} icon="share" asideTitle="Share" label="Share {name}">
   {#snippet aside()}
-    <p>{people ? 'People you share with see it in their Shared with me; contributors can add photos and upload, editors can also remove, reorder and rename.' : 'A folder or a smart album is shared by link only.'}</p>
+    <p>{people ? 'People you share with see it in their Shared with me; contributors can add photos and upload, editors can also remove, reorder and rename.' : 'A folder is shared by link only.'}</p>
     <p>A link works for anyone who has it, without an account, until it expires or you turn it off.</p>
   {/snippet}
   <div class="head"><h2 class="ell">Share “{name}”</h2><button class="mclose" type="button" aria-label="Close" onclick={onclose}><Icon name="x" size={14} /></button></div>
@@ -192,7 +198,7 @@
       </div>
       <form class="addrow" onsubmit={(e) => { e.preventDefault(); addMember(); }}>
         {#if users.length}
-          <select class="sel-f tall grow" bind:value={who} aria-label="A person"><option value="">Add a person…</option>{#each users.filter((u) => !members.some((m) => m.user === u.id)) as u (u.id)}<option value={u.id}>{u.display}</option>{/each}</select>
+          <select class="sel-f tall grow" bind:value={who} aria-label="A person"><option value="">Add a person…</option>{#each users.filter((u) => u.id !== session.user?.id && !members.some((m) => m.user === u.id)) as u (u.id)}<option value={u.id}>{u.display}</option>{/each}</select>
         {:else}
           <input class="inp grow" type="text" placeholder="Their name, as they sign in" aria-label="A person" bind:value={who} autocapitalize="none" spellcheck="false" />
         {/if}

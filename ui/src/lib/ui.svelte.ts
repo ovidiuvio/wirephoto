@@ -41,7 +41,7 @@ export const ui = $state({
   /** …and the album, when the screen is one (uploads land in its landing folder and join it). */
   uploadAlbum: null as Collection | null,
   /** The organising dialogs (albums picker, new album, keywords), over any screen; loaded when first used. */
-  dialog: null as null | { kind: 'albums' | 'new-album' | 'keywords'; entries: Entry[]; done?: (c?: Collection) => void },
+  dialog: null as null | { kind: 'albums' | 'new-album' | 'keywords' | 'move'; entries: Entry[]; done?: (c?: Collection) => void; moved?: (ids: Set<string>, undo: boolean) => void },
   /** What the bottom bar says the screen shows ("Photos · 2,410"). */
   scope: { name: '', count: '' },
 });

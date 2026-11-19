@@ -21,12 +21,15 @@
     album = null,
     onremoved,
     oncover,
+    onmoved,
   }: {
     ongone?: (ids: Set<string>) => void;
     onundo?: (back: Entry[]) => void;
     album?: Collection | null;
     onremoved?: (ids: string[], undo: boolean) => void;
     oncover?: (c: Collection) => void;
+    /** Moved to another folder (or back, by Undo). */
+    onmoved?: (ids: Set<string>, undo: boolean) => void;
   } = $props();
 
   const list = $derived([...selection.values()]);
@@ -156,6 +159,7 @@
     {#if list.length === 1}<button class="btn sm ghost hide-s" type="button" title="Set as the album's cover" onclick={setCover}><Icon name="photos" size={14} /><span class="hide-m">Set as cover</span></button>{/if}
     <button class="btn sm ghost" type="button" title="Remove from {album?.name} (Delete); the files stay" onclick={removeFromAlbum}><Icon name="minus" size={14} /><span class="hide-m">Remove from album</span></button>
   {/if}
+  <button class="ibtn hide-s" type="button" aria-label="Move or copy to a folder" title="Move to… / Copy to…" onclick={() => (ui.dialog = { kind: 'move', entries: list, moved: onmoved })}><Icon name="folder" /></button>
   <button class="ibtn hide-s" type="button" aria-label="Download" title="Download" onclick={() => download(list)}><Icon name="download" /></button>
   {#if !album}
     <button class="btn sm ghost danger" type="button" aria-label="Move to trash (Delete)" title="Move to trash (Delete)" onclick={toTrash}><Icon name="trash" size={14} /></button>

@@ -14,7 +14,7 @@
   import { n, plural, shortDate } from '../lib/format';
   import { navigate, router, setQuery } from '../lib/router.svelte';
   import { anchor, clear, selection } from '../lib/selection.svelte';
-  import { INCLUDE, patchAnnotations } from '../lib/organise.svelte';
+  import { focusPos, INCLUDE, patchAnnotations } from '../lib/organise.svelte';
   import { onAnnotation, onChange, onCollection, onFilled } from '../lib/changes.svelte';
   import { fail, toast } from '../lib/toast.svelte';
   import { openViewer, toggleInfo, ui } from '../lib/ui.svelte';
@@ -257,7 +257,46 @@
     return () => (ui.uploadAlbum = null);
   });
 
+  // The cover's focal point (1.5): dragged on the banner, kept as coverFocus "x,y", used wherever the cover shows.
+  let focusing = $state(false);
+  let focusXY = $state<[number, number]>([0.5, 0.5]);
+  let focusDrag = false;
+  function startFocus() {
+    const m = /^([\d.]+),([\d.]+)$/.exec(String(album?.cover?.focus || ''));
+    focusXY = m ? [+m[1], +m[2]] : [0.5, 0.5];
+    focusing = true;
+  }
+  function focusAt(e: PointerEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    focusXY = [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))];
+  }
+  function focusDown(e: PointerEvent) {
+    if (!focusing || (e.target as HTMLElement).closest('button, a')) return;
+    focusDrag = true;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    focusAt(e);
+  }
+  function focusMove(e: PointerEvent) {
+    if (focusing && focusDrag) focusAt(e);
+  }
+  async function focusUp() {
+    if (!focusing || !focusDrag || !album) return;
+    focusDrag = false;
+    focusing = false;
+    const v = focusXY[0].toFixed(3) + ',' + focusXY[1].toFixed(3);
+    try {
+      album = await api.updateCollection(album.id, { coverFocus: v });
+      toast({ title: 'Cover focus saved', message: 'Album cards and the shared page show that part of it.' });
+    } catch (err) {
+      fail('Could not save the focus', err);
+    }
+  }
+
   function key(e: KeyboardEvent) {
+    if (focusing && e.key === 'Escape') {
+      focusing = false;
+      return;
+    }
     if (router.route.parts[0] === 'photo' || document.querySelector('.ov')) return;
     const t = e.target as HTMLElement;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
@@ -269,8 +308,9 @@
 
 {#snippet head()}
   {#if album}
-    <div class="banner-img" style:background-color={album.cover?.color || 'var(--bg-tertiary)'}>
-      {#if cover}<img class="ph" src={cover} alt="" />{/if}
+    <div class="banner-img" class:focusing style:background-color={album.cover?.color || 'var(--bg-tertiary)'} role="presentation" onpointerdown={focusDown} onpointermove={focusMove} onpointerup={focusUp}>
+      {#if cover}<img class="ph" src={cover} alt="" draggable="false" style:object-position={focusing ? focusXY[0] * 100 + '% ' + focusXY[1] * 100 + '%' : focusPos(album.cover?.focus)} />{/if}
+      {#if focusing}<div class="fhint"><Icon name="photos" size={14} />Drag over the cover to choose what stays in view · Esc to stop</div>{/if}
       <div class="banner-in">
         <div class="grow" style="min-width: 0">
           <div class="crumbs" style="font-size: 12px; margin-bottom: 6px">
@@ -311,6 +351,7 @@
                 {#if album!.kind === 'smart'}<button class="mi" type="button" onclick={() => { close(); edit = { kind: 'rules', text: album!.rules || '', busy: false, error: '', count: '' }; }}><Icon name="smart" />Rules</button>{/if}
                 {#if isAlbum}<button class="mi" type="button" onclick={() => { close(); edit = { kind: 'landing', text: '', busy: false, error: '', folder: null }; }}><Icon name="folder" />Landing folder</button>{/if}
                 <button class="mi" type="button" onclick={() => { close(); edit = { kind: 'set', text: '', busy: false, error: '', parent: album!.parent || '' }; }}><Icon name="albums" />Move to a set</button>
+                {#if album!.cover}<button class="mi" type="button" onclick={() => { close(); startFocus(); }}><Icon name="eye" />The cover’s focal point</button>{/if}
                 <div class="msep"></div>
                 <button class="mi danger" type="button" onclick={() => { close(); void remove(); }}><Icon name="trash" />Delete album</button>
               {/snippet}
@@ -396,6 +437,25 @@
     height: 220px;
     position: relative;
     overflow: hidden;
+  }
+  .banner-img.focusing {
+    cursor: crosshair;
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .fhint {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    padding: 6px 12px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.6);
+    font-size: 12px;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    pointer-events: none;
   }
   .banner-img .ph {
     position: absolute;

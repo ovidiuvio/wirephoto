@@ -4,6 +4,7 @@
   import Icon from '../components/Icon.svelte';
   import Modal from '../components/Modal.svelte';
   import AlbumView from './AlbumView.svelte';
+  import Mosaic from '../components/Mosaic.svelte';
   import { api, type Collection } from '../lib/api';
   import { n, plural, shortDate } from '../lib/format';
   import { navigate, router, setQuery } from '../lib/router.svelte';
@@ -171,9 +172,7 @@
               </div>
             {:else}
               <a class="acard" href="/albums/{c.id}">
-                <div class="mos" style:background-color={c.cover?.color || undefined}>
-                  {#if coverUrl(c)}<img src={coverUrl(c)} alt="" loading="lazy" />{:else}<span class="noc"><Icon name={c.kind === 'smart' ? 'smart' : 'albums'} size={20} /></span>{/if}
-                </div>
+                <Mosaic {c} />
                 <div class="nm"><span class="ell">{c.name}</span>{#if c.kind === 'smart'}<span class="pill acc">SMART</span>{/if}{#if c.shared}<span class="shr" title="Shared"><Icon name="link" size={12} /></span>{/if}</div>
                 <div class="mt num">{plural(c.count, 'photo')} · {shortDate(new Date(c.updated))}{!c.mine ? ' · ' + c.owner.name + '’s' : ''}</div>
               </a>
@@ -224,7 +223,6 @@
     border-radius: 8px;
     min-width: 0;
   }
-  .mos,
   .set {
     aspect-ratio: 4 / 3;
     border-radius: 6px;
@@ -236,15 +234,6 @@
     align-items: center;
     justify-content: center;
   }
-  .mos img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-  .noc {
-    color: var(--text-3);
-  }
   .set {
     background: var(--band);
     border: 1px dashed rgba(255, 255, 255, 0.14);
@@ -254,7 +243,7 @@
     gap: 6px;
     font-size: 11px;
   }
-  .acard:hover .mos,
+  .acard:hover :global(.mos),
   .acard:hover .set {
     transform: translateY(-2px);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);

@@ -11,6 +11,7 @@
   import Libraries from './settings/Libraries.svelte';
   import Users from './settings/Users.svelte';
   import Server from './settings/Server.svelte';
+  import Backups from './settings/Backups.svelte';
   import { SECTIONS } from '../lib/settings';
 
   const section = $derived(router.route.parts[1] || '');
@@ -34,13 +35,14 @@
           { id: 'background', label: 'Background work', icon: 'pulse' as IconName },
           { id: 'logs', label: 'Logs and audit', icon: 'list' as IconName },
           { id: 'server', label: 'Server', icon: 'server' as IconName },
+          { id: 'backups', label: 'Backups', icon: 'download' as IconName },
           { id: 'activity', label: 'Activity', icon: 'activity' as IconName, href: '/activity' },
         ] }]
       : []),
   ]);
 
   $effect(() => {
-    const known = ['account', 'libraries', 'keys', ...(isAdmin() ? ['users', ...Object.keys(SECTIONS)] : [])];
+    const known = ['account', 'libraries', 'keys', ...(isAdmin() ? ['users', 'backups', ...Object.keys(SECTIONS)] : [])];
     // Only while Settings is the page: a route leaving it must not be sent back here.
     if (router.route.parts[0] === 'settings' && !known.includes(section)) navigate('/settings/account', { replace: true });
   });
@@ -75,6 +77,8 @@
         <Libraries />
       {:else if section === 'users'}
         <Users />
+      {:else if section === 'backups'}
+        <Backups />
       {:else if SECTIONS[section]}
         {#key section}<Server {section} />{/key}
       {/if}

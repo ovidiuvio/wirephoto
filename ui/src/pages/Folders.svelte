@@ -215,7 +215,7 @@
 <div style="display: flex; flex: 1 1 auto; min-height: 0">
   <div style="display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0">
     {#if selection.size}
-      <SelectionBar ongone={() => folder && load(folder.id, true)} onundo={() => folder && load(folder.id, true)} />
+      <SelectionBar onmoved={() => folder && load(folder.id, true)} ongone={() => folder && load(folder.id, true)} onundo={() => folder && load(folder.id, true)} />
     {:else}
       <div class="bar">
         {#if folder}

@@ -6,7 +6,8 @@
   import Modal from '../../components/Modal.svelte';
   import UsageBar from '../../components/UsageBar.svelte';
   import { api, type AdminLibrary, type AdminUser, type Library, type LibraryAccess } from '../../lib/api';
-  import { bytes, parseSize } from '../../lib/format';
+  import { bytes, n, parseSize } from '../../lib/format';
+  import { status, watchStatus } from '../../lib/status.svelte';
   import { isAdmin, refreshLibraries, session } from '../../lib/session.svelte';
   import { fail, toast } from '../../lib/toast.svelte';
 
@@ -15,7 +16,7 @@
   // The form starts from the library as it was when opened.
   const lib0 = untrack(() => lib);
   const adding = !lib0;
-  let tab = $state<'access' | 'settings' | 'detach'>('access');
+  let tab = $state<'access' | 'storage' | 'health' | 'settings' | 'detach'>('access');
   let users = $state<AdminUser[]>([]);
   if (isAdmin()) api.users().then((r) => (users = r.items), () => {});
 
@@ -90,6 +91,29 @@
       onclose();
     } catch (e) {
       fail('Could not detach ' + lib.name, e);
+      busy = false;
+    }
+  }
+
+  // ---- storage and health ----
+  let storage = $state<Awaited<ReturnType<typeof api.libraryStorage>> | null>(null);
+  let storageError = $state('');
+  $effect(() => {
+    if (tab === 'storage' && lib0 && !storage) api.libraryStorage(lib0.id).then((s) => (storage = s), (e) => (storageError = (e as Error).message));
+    if (tab === 'health') return watchStatus();
+  });
+  const KIND_NAMES: Record<string, string> = { image: 'Photos', raw: 'RAW', video: 'Videos', other: 'Other files', folder: 'Folders' };
+  const health = $derived(lib0 ? status.server?.libraries.find((l) => l.id === lib0.id) || null : null);
+  const problems = $derived(lib0 ? (status.server?.problems || []).filter((p) => p.message.includes(lib0.id) || p.message.includes(lib0.name)) : []);
+  async function rescan() {
+    if (!lib0) return;
+    busy = true;
+    try {
+      await api.rescan(lib0.id);
+      toast({ title: 'Rescanning ' + lib0.name, message: 'Its folders are read again; Overview shows how far it is.' });
+    } catch (e) {
+      fail('Could not rescan', e);
+    } finally {
       busy = false;
     }
   }
@@ -192,6 +216,8 @@
     <div class="ltabs" role="tablist">
       <button class:on={tab === 'access'} type="button" role="tab" aria-selected={tab === 'access'} onclick={() => (tab = 'access')}>Who sees it</button>
       {#if isAdmin()}
+        <button class:on={tab === 'storage'} type="button" role="tab" aria-selected={tab === 'storage'} onclick={() => (tab = 'storage')}>Storage</button>
+        <button class:on={tab === 'health'} type="button" role="tab" aria-selected={tab === 'health'} onclick={() => (tab = 'health')}>Health</button>
         <button class:on={tab === 'settings'} type="button" role="tab" aria-selected={tab === 'settings'} onclick={() => (tab = 'settings')}>Settings</button>
         <button class:on={tab === 'detach'} type="button" role="tab" aria-selected={tab === 'detach'} onclick={() => (tab = 'detach')}>Detach</button>
       {/if}
@@ -246,6 +272,59 @@
         <p class="hint" style="margin: 0; font-size: 11.5px">Making a library more visible shows its photos to more people at once.</p>
         <div class="mfoot"><button class="btn" type="button" onclick={onclose}>Cancel</button><button class="btn pri" type="button" disabled={busy} onclick={saveAccess}>Save</button></div>
       {/if}
+    {:else if tab === 'storage'}
+      {#if storageError}<div class="note err"><Icon name="alert" /><span>{storageError}</span></div>{/if}
+      {#if !storage}
+        <span class="spinner"></span>
+      {:else}
+        <div class="kinds">
+          {#each storage.byKind as k (k.kind)}
+            <div class="stat"><span class="slabel">{KIND_NAMES[k.kind] || k.kind}</span><span class="v">{n(k.files)}</span><span class="s">{bytes(k.bytes)}</span></div>
+          {/each}
+          <div class="stat"><span class="slabel">In the trash</span><span class="v">{n(storage.trash.files)}</span><span class="s">{bytes(storage.trash.bytes)}</span></div>
+        </div>
+        {#if storage.byYear.length}
+          <span class="flabel">By year</span>
+          <div class="bars" aria-label="Files by year">
+            {#each [...storage.byYear].sort((a, b) => (a.year < b.year ? -1 : 1)) as y (y.year)}
+              <i style:height="{Math.max(3, (100 * y.files) / Math.max(...storage.byYear.map((x) => x.files)))}%" title="{y.year || 'No date'}: {n(y.files)} files, {bytes(y.bytes)}"></i>
+            {/each}
+          </div>
+          <div class="yrs"><span>{[...storage.byYear].sort((a, b) => (a.year < b.year ? -1 : 1))[0]?.year}</span><span>{[...storage.byYear].sort((a, b) => (a.year < b.year ? -1 : 1)).at(-1)?.year}</span></div>
+        {/if}
+        {#if !storage.largestFolders.length && lib.visibility === 'private' && lib.owner?.id !== session.user?.id}
+          <p class="hint" style="margin: 0">Folder names are private: this is someone else’s private library, so only its size shows here.</p>
+        {:else if storage.largestFolders.length}
+          <span class="flabel">Largest folders</span>
+          <div class="card" style="padding: 4px 0">
+            {#each storage.largestFolders.slice(0, 8) as f (f.id)}
+              <a class="srow" style="padding: 6px 12px" href="/folders/{f.id}" onclick={onclose}><span class="mono ell">{f.path}</span><span class="t2 num" style="white-space: nowrap">{n(f.files)} files · {bytes(f.bytes)}</span></a>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    {:else if tab === 'health'}
+      {@const h = health}
+      {#if !h}
+        <p class="hint">The server’s status is not read yet: open Overview, or wait a moment.</p>
+      {:else}
+        {#if h.offline}<div class="note err"><Icon name="alert" /><span>{lib.name} is offline: {h.offline}. It comes back by itself when the share is mounted again.</span></div>{/if}
+        {#if h.held}<div class="note"><Icon name="alert" /><span>{n(h.held[0])} of {n(h.held[1])} entries gone from the disk are held: that looks like storage that went away. <span class="mono">wirephoto accept-deletions</span> lets them go.</span></div>{/if}
+        <div class="card">
+          <div class="srow"><div><div class="lbl">Watching for changes</div><div class="hint">{h.watching ? 'Live' : 'Polling every ' + h.poll_seconds + ' s'}{h.watch_note ? ' · ' + h.watch_note : ''}</div></div></div>
+          {#if h.stages}
+            <div class="srow"><div><div class="lbl">Background work: {h.stages.state}</div><div class="hint">{h.progress}</div></div></div>
+            <div class="srow"><div><div class="lbl">Not previewable</div><div class="hint">Files the decoder rejected: listed and downloadable, without a preview.</div></div><span class="num">{n(h.stages.not_previewable)}</span></div>
+            <div class="srow"><div><div class="lbl">Previews that failed</div><div class="hint">Tried again after a restart.</div></div><span class="num">{n(h.stages.previews_failed)}</span></div>
+            <div class="srow"><div><div class="lbl">Files that could not be hashed</div><div class="hint">Changed while being read, or unreadable; tried again at the next start.</div></div><span class="num">{n(h.stages.hash_failed)}</span></div>
+          {/if}
+        </div>
+        {#if problems.length}
+          <span class="flabel">Problems mentioning it</span>
+          {#each problems as p (p.time + p.message)}<div class="note" class:err={p.level === 'ERROR'}><Icon name="alert" /><span>{p.message}</span></div>{/each}
+        {/if}
+      {/if}
+      <div class="mfoot"><button class="btn" type="button" disabled={busy} onclick={rescan}><Icon name="refresh" size={14} />Rescan</button></div>
     {:else if tab === 'settings'}
       <form style="display: contents" onsubmit={saveSettings}>
         <div class="two">
@@ -268,6 +347,36 @@
 {/if}
 
 <style>
+  .kinds {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 8px;
+  }
+  .kinds .v {
+    font-size: 18px;
+  }
+  .bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 72px;
+  }
+  .bars i {
+    flex: 1;
+    background: rgba(var(--accent-rgb), 0.55);
+    border-radius: 2px 2px 0 0;
+    min-height: 2px;
+  }
+  .bars i:hover {
+    background: var(--accent);
+  }
+  .yrs {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--text-3);
+    margin-top: -8px;
+  }
   .two {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
