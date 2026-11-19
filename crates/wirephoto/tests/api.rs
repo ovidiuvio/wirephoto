@@ -72,7 +72,7 @@ async fn setup_with(extra: &str) -> T {
     ))
     .unwrap();
     let (app, router) = wirephoto::build(config).unwrap();
-    let (a, l) = (app.clone(), app.libraries[0].clone());
+    let (a, l) = (app.clone(), app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
@@ -86,7 +86,7 @@ async fn setup_with(extra: &str) -> T {
         Some("https://lith.example.com".into()),
     )
     .unwrap();
-    let root = app.libraries[0].root_id.read().clone();
+    let root = app.libraries()[0].root_id.read().clone();
     T {
         _dir: dir,
         lib,
@@ -979,7 +979,7 @@ async fn deduplication() {
 
     // A copy made behind the server's back, not hashed yet: a lookup with the size hashes it on demand.
     std::fs::write(t.lib.join("2026/copy.jpg"), &original).unwrap();
-    let (a, l) = (t.app.clone(), t.app.libraries[0].clone());
+    let (a, l) = (t.app.clone(), t.app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
@@ -1011,7 +1011,7 @@ async fn indexer_follows_the_disk() {
     .unwrap();
     std::fs::write(t.lib.join("2026/Lisbon/fresh.jpg"), jpeg(320, 240)).unwrap();
     std::fs::remove_file(t.lib.join("notes.txt")).unwrap();
-    let (a, l) = (t.app.clone(), t.app.libraries[0].clone());
+    let (a, l) = (t.app.clone(), t.app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
@@ -1031,7 +1031,7 @@ async fn indexer_follows_the_disk() {
 
 /// Rescans the library and waits for the background passes.
 async fn rescan(t: &T) {
-    let (a, l) = (t.app.clone(), t.app.libraries[0].clone());
+    let (a, l) = (t.app.clone(), t.app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
@@ -1207,7 +1207,7 @@ async fn videos_without_ffmpeg() {
 #[tokio::test]
 async fn background_and_request_render_once() {
     let t = setup_with("[cache]\npregenerate = false\n").await;
-    let lib = t.app.libraries[0].clone();
+    let lib = t.app.libraries()[0].clone();
     let row = |path: &str| {
         let p = path.to_string();
         t.app
@@ -1247,7 +1247,7 @@ async fn background_and_request_render_once() {
 }
 
 fn row_at(t: &T, path: &str) -> Option<wirephoto::db::EntryRow> {
-    let lib = t.app.libraries[0].api_id.clone();
+    let lib = t.app.libraries()[0].api_id.clone();
     let p = path.to_string();
     t.app
         .db
@@ -1280,7 +1280,7 @@ async fn copies_share_one_set_of_previews() {
     }
     // Served from the shared one.
     let renders = t.app.previews.renders();
-    let lib = t.app.libraries[0].clone();
+    let lib = t.app.libraries()[0].clone();
     let src = wirephoto::preview::Source::File(lib.fs.clone(), copy.path.clone());
     let (_, timing) = t.app.previews.get(&copy, src, 640).await.unwrap();
     assert!(timing.hit);
@@ -1294,7 +1294,7 @@ async fn a_moved_folder_is_listed_with_everything_below_it() {
     std::fs::rename(t.lib.join("2026"), t.lib.join("2027")).unwrap();
     // Arrived while the folder was moving: under a subfolder the index knows, not yet listed there.
     std::fs::write(t.lib.join("2027/Lisbon/c.jpg"), jpeg(800, 600)).unwrap();
-    let (app, lib) = (t.app.clone(), t.app.libraries[0].clone());
+    let (app, lib) = (t.app.clone(), t.app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || {
         wirephoto::indexer::sync_paths(&app, &lib, ["".to_string()].into_iter().collect())
     })
@@ -1363,7 +1363,7 @@ async fn changes_between_registering_the_watcher_and_applying_it_are_kept() {
     ))
     .unwrap();
     let (app, _router) = wirephoto::build(config).unwrap();
-    let l = app.libraries[0].clone();
+    let l = app.libraries()[0].clone();
     let watching = wirephoto::indexer::begin_watch(&app, &l);
     let (a, l2) = (app.clone(), l.clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l2))
@@ -1460,7 +1460,7 @@ async fn a_crash_during_pregeneration_defers_and_a_restart_retries() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let t = setup_with(&format!("[decode]\nprogram = {script:?}\nworkers = 1\n")).await;
-    let lib = t.app.libraries[0].api_id.clone();
+    let lib = t.app.libraries()[0].api_id.clone();
     let count = |sql: &'static str| {
         let lib = lib.clone();
         t.app
@@ -1502,7 +1502,7 @@ async fn per_folder_watches_follow_new_folders_and_skip_ignored_ones() {
     ))
     .unwrap();
     let (app, _router) = wirephoto::build(config).unwrap();
-    let l = app.libraries[0].clone();
+    let l = app.libraries()[0].clone();
     let watching = wirephoto::indexer::begin_watch(&app, &l);
     let (a, l2) = (app.clone(), l.clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l2))
@@ -1650,7 +1650,7 @@ async fn pause_holds_background_work_and_resume_releases_it() {
     let t = setup().await;
     wirephoto::indexer::set_paused(&t.app.db, true).unwrap();
     std::fs::write(t.lib.join("2026/new.jpg"), jpeg(500, 400)).unwrap();
-    let (a, l) = (t.app.clone(), t.app.libraries[0].clone());
+    let (a, l) = (t.app.clone(), t.app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
@@ -1679,7 +1679,7 @@ async fn pause_holds_background_work_and_resume_releases_it() {
 async fn background_work_steps_aside_while_the_api_is_busy() {
     let t = setup_with("[background]\nyield_seconds = 1\n").await;
     std::fs::write(t.lib.join("2026/new.jpg"), jpeg(500, 400)).unwrap();
-    let (a, l) = (t.app.clone(), t.app.libraries[0].clone());
+    let (a, l) = (t.app.clone(), t.app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
@@ -1775,14 +1775,14 @@ async fn hashing_runs_beside_previews_not_after_them() {
     ))
     .unwrap();
     let (app, _router) = wirephoto::build(config).unwrap();
-    let (a, l) = (app.clone(), app.libraries[0].clone());
+    let (a, l) = (app.clone(), app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
         .unwrap();
     tokio::spawn(wirephoto::indexer::background(app.clone()));
     let row = || {
-        let l = app.libraries[0].api_id.clone();
+        let l = app.libraries()[0].api_id.clone();
         app.db
             .read(move |c| Ok(wirephoto::db::entry_by_path(c, &l, "a.jpg")?))
             .unwrap()
@@ -1936,7 +1936,7 @@ async fn watched_deletes_leave_the_index_and_a_folder_made_again_is_watched() {
     ))
     .unwrap();
     let (app, _router) = wirephoto::build(config).unwrap();
-    let l = app.libraries[0].clone();
+    let l = app.libraries()[0].clone();
     let watching = wirephoto::indexer::begin_watch(&app, &l);
     let (a, l2) = (app.clone(), l.clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l2))
@@ -2385,7 +2385,7 @@ async fn restarted(t: &T) -> T {
             .unwrap();
     }
     let (app, router) = wirephoto::build(config_at(&data, &t.lib)).unwrap();
-    let root = app.libraries[0].root_id.read().clone();
+    let root = app.libraries()[0].root_id.read().clone();
     T {
         _dir: tempfile::tempdir().unwrap(),
         lib: t.lib.clone(),
@@ -2425,7 +2425,7 @@ async fn an_unmounted_share_keeps_every_entry() {
     let t2 = restarted(&t).await;
     rescan(&t2).await;
     assert_eq!(entry_count(&t2), before, "no entry deleted");
-    let lib = t2.app.libraries[0].clone();
+    let lib = t2.app.libraries()[0].clone();
     let why = lib.offline().expect("offline");
     assert!(why.contains("is empty"), "{why}");
     // Listed as last indexed; what needs the disk is 503.
@@ -2489,7 +2489,7 @@ async fn a_library_missing_at_start_is_offline_until_it_appears() {
     let dir = tempfile::tempdir().unwrap();
     let lib = dir.path().join("photos");
     let (app, router) = wirephoto::build(config_at(&dir.path().join("data"), &lib)).unwrap();
-    let l = app.libraries[0].clone();
+    let l = app.libraries()[0].clone();
     assert!(l.offline().is_some());
     let (a, l2) = (app.clone(), l.clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l2))
@@ -2533,9 +2533,9 @@ async fn a_share_unmounted_while_running_is_offline_not_emptied() {
     let share = t.lib.with_file_name("photos.share");
     std::fs::rename(&t.lib, &share).unwrap();
     std::fs::create_dir(&t.lib).unwrap();
-    let lib = t.app.libraries[0].clone();
+    let lib = t.app.libraries()[0].clone();
     let check = |t: &T| {
-        let (app, l) = (t.app.clone(), t.app.libraries[0].clone());
+        let (app, l) = (t.app.clone(), t.app.libraries()[0].clone());
         tokio::task::spawn_blocking(move || wirephoto::indexer::check_storage(&app, &l))
     };
     // What run_library looks at every 30 s: the folder at the path is another one, and empty.
@@ -2586,7 +2586,7 @@ async fn mass_deletions_are_held_until_accepted() {
     }
     rescan(&t).await;
     assert_eq!(entry_count(&t), all - 3, "a few deletions go through");
-    let lib = t.app.libraries[0].clone();
+    let lib = t.app.libraries()[0].clone();
     assert!(lib.held.read().is_none());
     // Most of the library: held, every entry kept and listed.
     for i in 3..150 {

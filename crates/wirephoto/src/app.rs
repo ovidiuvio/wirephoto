@@ -14,7 +14,8 @@ use crate::fsx::LibFs;
 use crate::preview::Previews;
 
 pub struct Library {
-    pub cfg: LibraryConfig,
+    /// Its config: from `wirephoto.toml`, or `state.db` for one added over HTTP (changed in place: [`Self::cfg`]).
+    cfg: RwLock<LibraryConfig>,
     pub api_id: String,
     pub fs: Arc<LibFs>,
     /// The root folder's entry ID, once indexed.
@@ -34,6 +35,8 @@ pub struct Library {
     pub storage: watch::Sender<Option<String>>,
     /// Deletions a pass found and did not make: too many at once to be anything but storage that went away.
     pub held: RwLock<Option<Held>>,
+    /// Detached over HTTP: no longer served; its tasks stop. Attached again, the same object is used.
+    pub detached: AtomicBool,
 }
 
 /// Entries a pass found gone and kept: more than half the library at once (indexer::finalize).
@@ -53,7 +56,7 @@ impl Library {
     pub fn new(cfg: LibraryConfig, fs: LibFs, offline: Option<String>) -> Library {
         Library {
             api_id: cfg.api_id(),
-            cfg,
+            cfg: RwLock::new(cfg),
             fs: Arc::new(fs),
             root_id: RwLock::new(String::new()),
             lock: Mutex::new(()),
@@ -64,12 +67,27 @@ impl Library {
             last_scan: RwLock::new(None),
             storage: watch::channel(offline).0,
             held: RwLock::new(None),
+            detached: false.into(),
         }
     }
 
     /// Why the library's storage is offline, or `None` when it is online.
     pub fn offline(&self) -> Option<String> {
         self.storage.borrow().clone()
+    }
+
+    /// The library's config as it is now.
+    pub fn cfg(&self) -> LibraryConfig {
+        self.cfg.read().clone()
+    }
+
+    /// Applies a changed config (name, trash days, read-only, poll interval).
+    pub fn set_cfg(&self, cfg: LibraryConfig) {
+        *self.cfg.write() = cfg;
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.detached.load(Ordering::Relaxed)
     }
 
     pub fn is_offline(&self) -> bool {
@@ -163,7 +181,11 @@ pub struct App {
     pub status_cache: parking_lot::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
     /// `/v1/timeline`'s grouped counts, per scope.
     pub timeline_cache: crate::http::views::TimelineCache,
-    pub libraries: Vec<Arc<Library>>,
+    /// Library usage for quotas and the UI.
+    pub usage_cache: crate::quota::UsageCache,
+    /// Every library served, in the order added: only ever added to, so a library keeps one `Library` (and one
+    /// write lock) for the life of the process; a detached one is flagged, not removed (docs/proposal.md, 9.2).
+    pub libraries_all: RwLock<Vec<Arc<Library>>>,
     pub previews: Arc<Previews>,
     pub keys: Keys,
     /// The latest change sequence number; live change streams wait on it.
@@ -220,8 +242,31 @@ impl App {
 }
 
 impl App {
-    pub fn library(&self, api_id: &str) -> Option<&Arc<Library>> {
-        self.libraries.iter().find(|l| l.api_id == api_id)
+    /// The libraries served (not detached).
+    pub fn libraries(&self) -> Vec<Arc<Library>> {
+        self.libraries_all
+            .read()
+            .iter()
+            .filter(|l| !l.is_detached())
+            .cloned()
+            .collect()
+    }
+
+    pub fn library(&self, api_id: &str) -> Option<Arc<Library>> {
+        self.libraries_all
+            .read()
+            .iter()
+            .find(|l| l.api_id == api_id && !l.is_detached())
+            .cloned()
+    }
+
+    /// A library by ID whether detached or not (to attach it again).
+    pub fn library_any(&self, api_id: &str) -> Option<Arc<Library>> {
+        self.libraries_all
+            .read()
+            .iter()
+            .find(|l| l.api_id == api_id)
+            .cloned()
     }
 
     /// The server's owner, once there is one.
@@ -234,7 +279,7 @@ impl App {
 
     /// The API IDs of every library served.
     pub fn library_ids(&self) -> Vec<String> {
-        self.libraries.iter().map(|l| l.api_id.clone()).collect()
+        self.libraries().iter().map(|l| l.api_id.clone()).collect()
     }
 
     /// Reads every library's owner and visibility again (after they change).

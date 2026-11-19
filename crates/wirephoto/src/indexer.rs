@@ -49,7 +49,7 @@ fn ensure_root(app: &App, lib: &Library) -> anyhow::Result<i64> {
             &NewEntry {
                 library: &lib.api_id,
                 parent: None,
-                name: &lib.cfg.name,
+                name: &lib.cfg().name,
                 path: "",
                 kind: Kind::Folder,
                 mime: None,
@@ -242,7 +242,7 @@ fn unmounted(
         "{} is empty, but the index has {} entries there: a share or disk not mounted? (If they were deleted, `wirephoto accept-deletions {}` lets them go.)",
         lib.fs.root.display(),
         thousands(known),
-        lib.cfg.id
+        lib.cfg().id
     )))
 }
 
@@ -415,7 +415,7 @@ fn hold(lib: &Library, held: Option<Held>, whole: bool) {
                     "not deleting {} of its {} entries, gone from the disk at once: that looks like storage that went away (a share or disk not mounted), so they are kept. If they were deleted, `wirephoto accept-deletions {}` lets them go.",
                     thousands(h.entries),
                     thousands(h.of),
-                    lib.cfg.id
+                    lib.cfg().id
                 );
             }
             *cur = Some(h);
@@ -485,7 +485,7 @@ fn walk(
 
 /// Names never indexed: wirephoto's own trash and temporary files, and the library's ignore patterns.
 fn ignored(lib: &Library, name: &str) -> bool {
-    name == fsx::TRASH_DIR || name.starts_with(".wp-") || lib.cfg.ignores(name)
+    name == fsx::TRASH_DIR || name.starts_with(".wp-") || lib.cfg().ignores(name)
 }
 
 /// Indexes a folder tree that was just created through the API (a copied folder).
@@ -714,10 +714,10 @@ pub fn begin_watch(app: &App, lib: &Library) -> Watching {
         tracing::warn!(
             library = %lib.api_id,
             "watching unavailable, polling every {} s instead: {e} (raise fs.inotify.max_user_watches to watch)",
-            lib.cfg.poll_seconds.max(5)
+            lib.cfg().poll_seconds.max(5)
         )
     };
-    let watcher = if lib.cfg.watch == crate::config::WatchMode::Poll {
+    let watcher = if lib.cfg().watch == crate::config::WatchMode::Poll {
         *lib.watch_note.write() = "watch = \"poll\" in the config".into();
         None
     } else {
@@ -898,7 +898,7 @@ async fn watch_new_folders(
 
 /// Polls the library every `poll_seconds`, until it goes offline.
 async fn poll_forever(app: Arc<App>, lib: Arc<Library>) {
-    let every = Duration::from_secs(lib.cfg.poll_seconds.max(5));
+    let every = Duration::from_secs(lib.cfg().poll_seconds.max(5));
     let mut storage = lib.storage.subscribe();
     loop {
         tokio::select! {
@@ -923,6 +923,10 @@ const TICK: Duration = Duration::from_secs(5);
 /// watches, scans and follows its changes until it goes offline, and starts again when it is back.
 pub async fn run_library(app: Arc<App>, lib: Arc<Library>) {
     loop {
+        // Detached over HTTP: nothing to do until it is attached again.
+        while lib.is_detached() {
+            tokio::time::sleep(PROBE).await;
+        }
         loop {
             let (a, l) = (app.clone(), lib.clone());
             if tokio::task::spawn_blocking(move || check_storage(&a, &l))
@@ -957,7 +961,7 @@ async fn tend(app: &Arc<App>, lib: &Arc<Library>) {
     let (mut probed, mut rechecked) = (std::time::Instant::now(), std::time::Instant::now());
     loop {
         tokio::time::sleep(TICK).await;
-        if lib.is_offline() {
+        if lib.is_offline() || lib.is_detached() {
             return;
         }
         let held = lib.held.read().is_some();
@@ -993,7 +997,7 @@ async fn tend(app: &Arc<App>, lib: &Arc<Library>) {
 /// and a failure to read them would be taken for a verdict on them.
 fn online_only(app: &App) -> String {
     let off: Vec<String> = app
-        .libraries
+        .libraries()
         .iter()
         .filter(|l| l.is_offline())
         .map(|l| format!("'{}'", l.api_id.replace('\'', "''")))
@@ -1385,7 +1389,7 @@ pub async fn background(app: Arc<App>) {
 /// library was counted.
 fn count_progress(app: &App) -> bool {
     let mut all = true;
-    for lib in &app.libraries {
+    for lib in &app.libraries() {
         if lib
             .status
             .get()
@@ -1806,7 +1810,7 @@ pub async fn report(app: Arc<App>) {
         let recount = counted_after != Some(writes);
         counted_after = Some(writes);
         if recount {
-            for lib in &app.libraries {
+            for lib in &app.libraries() {
                 match library_contents(&app, &lib.api_id) {
                     Ok(c) => {
                         contents.insert(lib.api_id.clone(), c);
@@ -1829,7 +1833,7 @@ pub async fn report(app: Arc<App>) {
         }
         let mut lines: Vec<(String, String)> = Vec::new();
         let mut stages: HashMap<String, Stages> = HashMap::new();
-        for lib in &app.libraries {
+        for lib in &app.libraries() {
             let id = lib.api_id.clone();
             let scanning = lib
                 .status
@@ -2277,14 +2281,14 @@ fn status_snapshot(
         started,
         time: crate::util::now_secs(),
         libraries: app
-            .libraries
+            .libraries()
             .iter()
             .map(|l| LibraryStatus {
                 id: l.api_id.clone(),
-                name: l.cfg.name.clone(),
+                name: l.cfg().name.clone(),
                 path: l.fs.root.display().to_string(),
                 watching: l.live.load(Ordering::Relaxed),
-                poll_seconds: l.cfg.poll_seconds,
+                poll_seconds: l.cfg().poll_seconds,
                 progress: lines
                     .iter()
                     .find(|(id, _)| *id == l.api_id)
@@ -2295,7 +2299,7 @@ fn status_snapshot(
                 watch_note: l.watch_note.read().clone(),
                 watched_folders: l.watched.load(Ordering::Relaxed),
                 last_scan: *l.last_scan.read(),
-                read_only: l.cfg.read_only,
+                read_only: l.cfg().read_only,
                 offline: l.offline(),
                 held: l.held.read().as_ref().map(|h| (h.entries, h.of, h.since)),
             })

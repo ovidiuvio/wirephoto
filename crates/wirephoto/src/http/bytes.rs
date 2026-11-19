@@ -278,7 +278,7 @@ pub async fn post_previews(
                 let e = ApiError::unsupported_media();
                 return frame(i as u32, e.status.as_u16(), &problem_bytes(&e));
             }
-            let Some(lib) = app.library(&row.library).cloned() else {
+            let Some(lib) = app.library(&row.library) else {
                 let e = ApiError::not_found();
                 return frame(i as u32, 404, &problem_bytes(&e));
             };

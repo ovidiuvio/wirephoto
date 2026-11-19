@@ -403,7 +403,7 @@ pub async fn admin_libraries(
     let names = blocking(move || user_names(&a)).await?;
     let metas = app.lib_meta.read().clone();
     let items: Vec<Value> = app
-        .libraries
+        .libraries()
         .iter()
         .map(|l| {
             let meta = metas
@@ -413,7 +413,7 @@ pub async fn admin_libraries(
             let mut v =
                 serde_json::to_value(super::library_json(&app, l, Some(&p), &metas, &names))
                     .unwrap_or_default();
-            v["path"] = json!(l.cfg.path.display().to_string());
+            v["path"] = json!(l.cfg().path.display().to_string());
             v["browsable"] = json!(p.may_use(&l.api_id));
             v["everyoneAccess"] = json!(meta.everyone_access.as_str());
             v["people"] = json!(

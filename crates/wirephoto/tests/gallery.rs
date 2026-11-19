@@ -96,7 +96,7 @@ async fn setup() -> T {
     ))
     .unwrap();
     let (app, router) = wirephoto::build(config).unwrap();
-    let (a, l) = (app.clone(), app.libraries[0].clone());
+    let (a, l) = (app.clone(), app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()

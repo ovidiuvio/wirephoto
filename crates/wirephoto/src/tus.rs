@@ -97,10 +97,7 @@ fn mine(app: &App, key: &Principal, id: &str) -> ApiResult<(Upload, Arc<Library>
         .read(|c| Ok(upload(c, id)?))?
         .filter(|u| u.key == key.id && u.expires > util::now_secs())
         .ok_or_else(ApiError::not_found)?;
-    let lib = app
-        .library(&u.library)
-        .cloned()
-        .ok_or_else(ApiError::not_found)?;
+    let lib = app.library(&u.library).ok_or_else(ApiError::not_found)?;
     Ok((u, lib))
 }
 
@@ -495,6 +492,9 @@ pub async fn create(
         }
         let lib = writable(&a, &k, &parent)?;
         folder_on_disk(&a, &lib, &parent)?;
+        // Room for the whole upload, before its first byte (docs/proposal.md, 6.14); from now on its bytes count
+        // as reserved, so parallel uploads that fit alone cannot overflow together.
+        crate::quota::check(&a, &k, &lib, length, 0)?;
         let id = util::random_id("tus_");
         lib.fs.create_dir_all(DIR)?;
         lib.fs.create_new(&staging(&id))?;
@@ -722,7 +722,7 @@ pub fn purge(app: &App) -> anyhow::Result<usize> {
             Ok(())
         })?;
     }
-    for lib in &app.libraries {
+    for lib in &app.libraries() {
         let Ok(files) = lib.fs.list(DIR) else {
             continue;
         };

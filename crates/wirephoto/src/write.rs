@@ -58,7 +58,7 @@ pub(crate) fn writable(
     if !key.may_write(&lib.api_id) {
         return Err(ApiError::forbidden("you may only read this library"));
     }
-    if lib.cfg.read_only {
+    if lib.cfg().read_only {
         return Err(ApiError::forbidden("the library is read-only"));
     }
     ApiError::offline(&lib)?;
@@ -394,6 +394,11 @@ pub(crate) async fn store(
             let entry = a.db.read(|c| Ok(to_api(&a, c, &existing, &key)?))?;
             return Ok((entry, existing.id, false));
         }
+        // Room for it (docs/proposal.md, 6.14), checked before it is published: bytes already there cost nothing.
+        if let Err(e) = crate::quota::check(&a, &key, &lib2, size, 0) {
+            let _ = lib2.fs.remove_file(&tmp);
+            return Err(e);
+        }
         let published = first_free(&parent.path, &name, false, |rel| {
             lib2.fs.publish_new(&tmp, rel)
         });
@@ -437,6 +442,7 @@ pub(crate) async fn store(
             db::record_change(t, ChangeType::Created, &id, &lib2.api_id, Some(&parent.id))?;
             db::entry_by_rowid(t, rowid)?.ok_or_else(|| anyhow::anyhow!("vanished"))
         })?;
+        crate::quota::stored(&a, &key, &lib2, &row);
         let entry = a.db.read(|c| Ok(to_api(&a, c, &row, &key)?))?;
         Ok((entry, row.id, true))
     })
@@ -641,6 +647,20 @@ fn create(
             {
                 return Err(ApiError::conflict("a folder cannot be copied into itself"));
             }
+            // A copy takes room in full, even where the filesystem shares blocks (docs/proposal.md, 6.14).
+            let bytes = if src.kind == Kind::Folder {
+                app.db.read(|c| {
+                    Ok(c.query_row(
+                        "SELECT COALESCE(SUM(size), 0) FROM entries WHERE library = ? AND substr(path, 1, ?) = ? \
+                         AND trashed_at IS NULL AND missing = 0",
+                        params![src.library, src.path.len() as i64 + 1, format!("{}/", src.path)],
+                        |r| r.get::<_, i64>(0),
+                    )?)
+                })? as u64
+            } else {
+                src.size
+            };
+            crate::quota::check(app, key, &lib, bytes, 0)?;
             let row = {
                 let _guard = lib.lock.blocking_lock();
                 // A copy is a deliberate duplicate: no dedup, a taken name gets the next free one.
@@ -1022,11 +1042,11 @@ pub async fn delete_entry(
 /// Permanently deletes trashed entries older than their library's `trash_days` (0: kept for good). The only
 /// permanent deletion there is.
 pub fn purge_trash(app: &App) -> anyhow::Result<()> {
-    for lib in &app.libraries {
-        if lib.cfg.trash_days == 0 || lib.is_offline() {
+    for lib in &app.libraries() {
+        if lib.cfg().trash_days == 0 || lib.is_offline() {
             continue;
         }
-        let cutoff = util::now_secs() - lib.cfg.trash_days as i64 * 86400;
+        let cutoff = util::now_secs() - lib.cfg().trash_days as i64 * 86400;
         let expired: Vec<EntryRow> = app.db.read(|c| {
             let mut st = c.prepare(&format!(
                 "SELECT {} FROM {} WHERE e.library = ? AND e.trash_root = e.rowid AND e.trashed_at < ?",
@@ -1045,7 +1065,7 @@ pub fn purge_trash(app: &App) -> anyhow::Result<()> {
                         "purge",
                         format!(
                             "deleted for good after {} days in the trash",
-                            lib.cfg.trash_days
+                            lib.cfg().trash_days
                         ),
                     )
                     .entry(&row.id, &row.path)

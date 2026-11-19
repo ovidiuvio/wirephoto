@@ -8,6 +8,7 @@ pub mod bytes;
 pub mod changes;
 pub mod entries;
 pub mod error;
+pub mod people;
 pub mod ui;
 pub mod views;
 
@@ -78,10 +79,10 @@ pub fn library_json(
         .or_else(|| app.owner_id());
     Library {
         id: lib.api_id.clone(),
-        name: lib.cfg.name.clone(),
+        name: lib.cfg().name.clone(),
         root: lib.root_id.read().clone(),
-        read_only: lib.cfg.read_only,
-        trash_days: lib.cfg.trash_days,
+        read_only: lib.cfg().read_only,
+        trash_days: lib.cfg().trash_days,
         indexing: lib.status.get(),
         watch: if lib.live.load(std::sync::atomic::Ordering::Relaxed) {
             Watch::Live
@@ -98,7 +99,7 @@ pub fn library_json(
             .and_then(|w| w.access(&lib.api_id))
             .map(|a| a.as_str().to_string()),
         personal: meta.is_some_and(|m| m.personal),
-        usage: None,
+        usage: crate::quota::usage_json(app, &lib.api_id),
     }
 }
 
@@ -115,7 +116,7 @@ async fn libraries(State(app): State<Arc<App>>, Caller(p): Caller) -> Json<Vec<L
         .unwrap_or_default();
     let metas = app.lib_meta.read().clone();
     Json(
-        app.libraries
+        app.libraries()
             .iter()
             .filter(|l| p.may_use(&l.api_id))
             .map(|l| library_json(&app, l, Some(&p), &metas, &names))
@@ -450,7 +451,15 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/auth/setup", post(account::setup))
         .route("/auth/login", post(account::login))
         .route("/auth/logout", post(account::logout))
-        .route("/auth/me", get(account::me))
+        .route("/auth/me", get(account::me).patch(people::update_me))
+        .route(
+            "/auth/invite/{token}",
+            get(people::invite_info).post(people::accept_invite),
+        )
+        .route(
+            "/v1/libraries/{id}/access",
+            get(people::get_access).put(people::put_access),
+        )
         .route("/v1/keys", get(admin::my_keys).post(admin::my_create_key))
         .route("/v1/keys/{id}", axum::routing::delete(admin::my_revoke_key))
         // Managing the server (docs/proposal.md, 6.10).
@@ -464,8 +473,25 @@ pub fn router(app: Arc<App>) -> Router {
             axum::routing::delete(admin::admin_revoke_key),
         )
         .route("/v1/admin/audit", get(admin::audit_trail))
-        .route("/v1/admin/libraries", get(admin::admin_libraries))
-        .route("/v1/admin/users", get(admin::admin_users))
+        .route(
+            "/v1/admin/libraries",
+            get(admin::admin_libraries).post(people::add_library),
+        )
+        .route(
+            "/v1/admin/libraries/{id}",
+            axum::routing::patch(people::update_library).delete(people::detach_library),
+        )
+        .route("/v1/admin/folders", get(people::folders))
+        .route("/v1/admin/usage", get(people::usage))
+        .route(
+            "/v1/admin/users",
+            get(admin::admin_users).post(people::create_user),
+        )
+        .route(
+            "/v1/admin/users/{id}",
+            axum::routing::patch(people::update_user).delete(people::remove_user),
+        )
+        .route("/v1/admin/users/{id}/invite", post(people::reinvite))
         .fallback(fallback)
         .with_state(app.clone());
     let _ = app.router.set(api.clone());

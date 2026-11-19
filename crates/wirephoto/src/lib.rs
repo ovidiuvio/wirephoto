@@ -12,12 +12,14 @@ pub mod fsx;
 pub mod http;
 pub mod indexer;
 pub mod kind;
+pub mod libraries;
 pub mod media;
 pub mod metrics;
 pub mod people;
 pub mod preview;
 pub mod principal;
 pub mod problems;
+pub mod quota;
 pub mod resources;
 pub mod state;
 pub mod status;
@@ -160,19 +162,16 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
             Ok(())
         })?;
     }
-    let mut libraries = Vec::new();
-    for cfg in &config.libraries {
-        // A library that cannot be opened (a share not mounted yet) starts offline and is opened when it
-        // appears (indexer::run_library); the others are served meanwhile.
-        let lib = match fsx::LibFs::open(&cfg.path) {
-            Ok(fs) => Library::new(cfg.clone(), fs, None),
-            Err(e) => {
-                let why = format!("cannot open {}: {e}", cfg.path.display());
-                tracing::warn!(library = %cfg.api_id(), "offline until it can be opened: {why}");
-                Library::new(cfg.clone(), fsx::LibFs::closed(&cfg.path), Some(why))
-            }
-        };
-        libraries.push(Arc::new(lib));
+    // The libraries in wirephoto.toml, then those added over HTTP (state.db).
+    let mut libraries: Vec<Arc<Library>> = config
+        .libraries
+        .iter()
+        .map(|cfg| Arc::new(libraries::open(cfg)))
+        .collect();
+    for cfg in libraries::saved(&state)? {
+        if libraries.iter().all(|l| l.api_id != cfg.api_id()) {
+            libraries.push(Arc::new(libraries::open(&cfg)));
+        }
     }
     let seq = db.read(|c| Ok(db::current_seq(c)?))?;
     let long_ago = std::time::Instant::now()
@@ -208,7 +207,8 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
         throttle: Default::default(),
         status_cache: Default::default(),
         timeline_cache: Default::default(),
-        libraries,
+        usage_cache: Default::default(),
+        libraries_all: RwLock::new(libraries),
         previews: Arc::new(preview::Previews::new(disk, pool, bg_pool, workers, memory)),
         keys,
         seq: tokio::sync::watch::channel(seq).0,
@@ -223,7 +223,7 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
         heic_route,
     });
     // The root IDs of libraries indexed before, so they are known before the scan finishes.
-    for lib in &app.libraries {
+    for lib in &app.libraries() {
         if let Some(r) = app
             .db
             .read(|c| Ok(db::entry_by_path(c, &lib.api_id, "")?))?
@@ -270,7 +270,7 @@ fn gpu_candidate(
 
 /// Starts indexing, watching and the background passes.
 pub fn start(app: &Arc<App>) {
-    for lib in &app.libraries {
+    for lib in &app.libraries() {
         tokio::spawn(indexer::run_library(app.clone(), lib.clone()));
     }
     tokio::spawn(indexer::background(app.clone()));

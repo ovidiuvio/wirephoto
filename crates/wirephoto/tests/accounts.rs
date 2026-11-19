@@ -59,7 +59,7 @@ async fn start(dir: tempfile::TempDir, extra: &str) -> T {
     std::fs::create_dir_all(lib.join("2026")).unwrap();
     std::fs::write(lib.join("2026/a.jpg"), jpeg(64, 48)).unwrap();
     let (app, router) = wirephoto::build(config(&dir.path().join("data"), &lib, extra)).unwrap();
-    let (a, l) = (app.clone(), app.libraries[0].clone());
+    let (a, l) = (app.clone(), app.libraries()[0].clone());
     tokio::task::spawn_blocking(move || wirephoto::indexer::scan(&a, &l))
         .await
         .unwrap()
@@ -263,7 +263,7 @@ async fn sessions_work_from_the_servers_own_pages_only() {
     assert!(content.contains("sig=u."), "{content}");
     assert_eq!(t.call("GET", content, &Auth::None, None).await.status, 200);
     // A change without X-Wirephoto (what a cross-site form sends) is refused.
-    let root = t.app.libraries[0].root_id.read().clone();
+    let root = t.app.libraries()[0].root_id.read().clone();
     let r = t
         .call(
             "POST",
@@ -336,7 +336,7 @@ async fn a_batch_cannot_borrow_credentials() {
     let t = setup().await;
     let cookie = t.owner().await;
     let (_, read) = Keys::create(&t.app.state, "viewer", Scope::Read, None, None).unwrap();
-    let root = t.app.libraries[0].root_id.read().clone();
+    let root = t.app.libraries()[0].root_id.read().clone();
     // A read key's batch, with the owner's cookie and the CSRF header smuggled into the sub-request.
     let r = t
         .call(

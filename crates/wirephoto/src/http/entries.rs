@@ -177,7 +177,7 @@ fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>>
             ));
         }
         let libs: Vec<String> = app
-            .libraries
+            .libraries()
             .iter()
             .filter(|l| key.may_use(&l.api_id))
             .map(|l| l.api_id.clone())
@@ -338,9 +338,9 @@ fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>>
                     let Some(lib) = app.library(&r.library) else {
                         return false;
                     };
-                    let there = crate::indexer::on_disk(lib, r);
+                    let there = crate::indexer::on_disk(&lib, r);
                     if !there {
-                        crate::indexer::forget_later(app, lib, &r.path);
+                        crate::indexer::forget_later(app, &lib, &r.path);
                     }
                     there
                 });

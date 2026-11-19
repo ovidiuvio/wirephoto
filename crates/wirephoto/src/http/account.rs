@@ -57,7 +57,7 @@ fn session_cookie(token: &str, secure: bool, max_age: i64) -> HeaderValue {
     HeaderValue::from_str(&c).expect("a valid cookie")
 }
 
-fn signed_in(
+pub fn signed_in_response(
     app: &App,
     headers: &HeaderMap,
     info: Option<&RequestInfo>,
@@ -176,7 +176,7 @@ pub async fn setup(
         &app,
         Event::new("setup", format!("{} is the owner", user.name)).by(i, None),
     );
-    Ok(signed_in(&app, &headers, i, &user, &token))
+    Ok(signed_in_response(&app, &headers, i, &user, &token))
 }
 
 #[derive(Deserialize)]
@@ -225,7 +225,7 @@ pub async fn login(
     app.throttle.succeeded(ip);
     let _ = i.map(|i| i.user.set(user.name.clone()));
     audit::record(&app, Event::new("sign-in", user.name.clone()).by(i, None));
-    Ok(signed_in(&app, &headers, i, &user, &token))
+    Ok(signed_in_response(&app, &headers, i, &user, &token))
 }
 
 pub async fn logout(
@@ -244,10 +244,21 @@ pub async fn logout(
     Ok(r)
 }
 
-pub async fn me(Caller(p): Caller) -> ApiResult<Json<serde_json::Value>> {
-    let u = p.user.as_ref().ok_or_else(ApiError::not_found)?;
+pub async fn me(
+    State(app): State<Arc<App>>,
+    Caller(p): Caller,
+) -> ApiResult<Json<serde_json::Value>> {
+    let u = p.user.clone().ok_or_else(ApiError::not_found)?;
+    let a = app.clone();
+    let uu = u.clone();
+    let used = tokio::task::spawn_blocking(move || {
+        crate::quota::person_usage(&a, &uu.id, uu.role == Role::Owner)
+    })
+    .await??;
     Ok(Json(json!({
-        "user": user_info(u),
+        "user": user_info(&u),
         "libraries": p.readable(),
+        "usage": {"bytes": used, "quota": u.quota},
+        "uploadTo": u.upload_to,
     })))
 }

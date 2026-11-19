@@ -61,7 +61,7 @@ fn photo_kinds() -> [i64; 3] {
 /// The libraries and path prefix a scope covers, for this caller.
 fn scope_filter(app: &App, p: &Principal, scope: &str) -> ApiResult<(Vec<String>, Option<String>)> {
     let readable = |pred: &dyn Fn(&str) -> bool| -> Vec<String> {
-        app.libraries
+        app.libraries()
             .iter()
             .map(|l| l.api_id.clone())
             .filter(|l| p.may_use(l) && pred(l))
@@ -220,17 +220,25 @@ pub fn default_target(app: &Arc<App>, p: &Principal) -> ApiResult<db::EntryRow> 
         return Ok(row);
     }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let personal = crate::people::personal_library(app, p)?;
-    let lib = match personal {
-        Some(l) => l,
-        None => app
-            .libraries
-            .iter()
-            .find(|l| p.may_write(&l.api_id) && !l.cfg.read_only && !l.is_offline())
-            .cloned()
-            .ok_or_else(|| ApiError::forbidden("there is no library you may upload into"))?,
+    let (lib, p) = match crate::people::personal_library(app, p)? {
+        // Made just now, perhaps: the caller's access is worked out again to include it.
+        Some(l) => {
+            let user = match &p.user {
+                Some(u) => crate::accounts::by_id(&app.state, &u.id)?,
+                None => None,
+            };
+            (l, app.principal(p.key.clone(), user)?)
+        }
+        None => (
+            app.libraries()
+                .iter()
+                .find(|l| p.may_write(&l.api_id) && !l.cfg().read_only && !l.is_offline())
+                .cloned()
+                .ok_or_else(|| ApiError::forbidden("there is no library you may upload into"))?,
+            p.clone(),
+        ),
     };
     let root_id = lib.root_id.read().clone();
-    let root = app.db.read(|c| Ok(load(c, p, &root_id)))??;
-    crate::write::ensure_folders(app, p, &root, &["Uploads", &today])
+    let root = app.db.read(|c| Ok(load(c, &p, &root_id)))??;
+    crate::write::ensure_folders(app, &p, &root, &["Uploads", &today])
 }

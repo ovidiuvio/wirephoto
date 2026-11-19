@@ -293,7 +293,7 @@ fn default_cache_size() -> u64 {
 fn yes() -> bool {
     true
 }
-fn default_ignore() -> Vec<String> {
+pub fn default_ignore() -> Vec<String> {
     // Dotfiles (and with them wirephoto's own trash and temp files), Synology's thumbnail and recycle folders,
     // Windows and macOS clutter.
     [
