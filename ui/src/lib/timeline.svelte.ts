@@ -6,10 +6,14 @@
 //          folder, merged; more are read as the scroll nears the end.
 
 import { api, isMissing, type Entry } from './api';
+import { INCLUDE } from './organise.svelte';
 import { dayLabel, dayOf, n } from './format';
 import type { GridGroup } from '../components/PhotoGrid.svelte';
 
-export type Source = { type: 'all' } | { type: 'library'; id: string } | { type: 'folder'; id: string };
+export type Source = { type: 'all' } | { type: 'library'; id: string } | { type: 'folder'; id: string } | { type: 'scope'; id: 'mine' | 'shared' };
+
+/** Annotation filters (6.3): rating (">=4"), flag, label, keyword, favourite, and a query (q). */
+export type Filters = Record<string, string>;
 
 export const KINDS = 'image,raw,video';
 
@@ -61,6 +65,7 @@ export class TimelineModel {
 
   private sources: Source[];
   private listSources: Source[];
+  private filters: Filters;
   private pending = new Set<string>();
   private cursors: Cursor[] = [];
   private held: Entry[] = [];
@@ -68,9 +73,14 @@ export class TimelineModel {
   private alive = true;
 
   /** `sources` for the index; `listSources` for the fallback ("everything" is each library there). */
-  constructor(sources: Source[], listSources: Source[]) {
+  constructor(sources: Source[], listSources: Source[], filters: Filters = {}) {
     this.sources = sources;
     this.listSources = listSources;
+    this.filters = filters;
+  }
+
+  private get filtered() {
+    return Object.keys(this.filters).length > 0;
   }
 
   destroy() {
@@ -92,6 +102,8 @@ export class TimelineModel {
     this.loading = true;
     this.error = null;
     try {
+      // The index knows counts, not ratings: a filtered timeline is listed.
+      if (this.filtered) throw Object.assign(new Error('filtered'), { status: 404 });
       const parts = await Promise.all(this.sources.map((s) => api.timeline(scopeOf(s))));
       if (!this.alive) return;
       const byDay = new Map<string, { count: number; asum: number }>();
@@ -109,12 +121,14 @@ export class TimelineModel {
       this.undated = undated;
       this.days = [...byDay.entries()]
         .sort((a, b) => (a[0] < b[0] ? 1 : -1))
-        .map(([key, d]) => ({ key, count: d.count, aspect: d.count ? d.asum / d.count : 1.5, items: null }));
+        .map(([key, d]) => ({ key, count: d.count, aspect: d.count ? d.asum / d.count : 1.5, items: null as Entry[] | null }));
+      // Photos with no capture time, last (takenOn=none).
+      if (undated) this.days.push({ key: 'undated', count: undated, aspect: 1.5, items: null });
       this.total = this.days.reduce((s, d) => s + d.count, 0) + undated;
       this.exhausted = true;
     } catch (e) {
       if (!this.alive) return;
-      if (!isMissing(e)) {
+      if (!isMissing(e) && (e as { status?: number }).status !== 404) {
         this.error = (e as Error).message;
         this.loading = false;
         return;
@@ -134,7 +148,7 @@ export class TimelineModel {
     this.pending.add(key);
     try {
       const lists = await Promise.all(
-        this.sources.map((s) => api.entriesAll({ ...dayParams(s), takenOn: key, kind: KINDS, sort: '-taken' })),
+        this.listSources.map((s) => api.entriesAll({ ...dayParams(s), takenOn: key === 'undated' ? 'none' : key, kind: KINDS, sort: '-taken', include: INCLUDE })),
       );
       if (!this.alive) return;
       const items = dedupe(lists.flat()).filter((e) => !e.trashed).sort(byTakenDesc);
@@ -145,7 +159,9 @@ export class TimelineModel {
         d.aspect = aspectOf(items);
       }
     } catch (e) {
-      this.error = (e as Error).message;
+      // A server that cannot list the undated group yet: it is counted, not shown.
+      if (key === 'undated') this.days = this.days.filter((d) => d.key !== 'undated');
+      else this.error = (e as Error).message;
     } finally {
       this.pending.delete(key);
     }
@@ -164,7 +180,7 @@ export class TimelineModel {
       const behind = open.filter((c) => c.last === null || c.last === frontier);
       const take = behind.length ? behind : open;
       const pages = await Promise.all(
-        take.map((c) => api.entries({ ...listParams(c.src), kind: KINDS, sort: '-taken', limit: 500, cursor: c.next })),
+        take.map((c) => api.entries({ ...listParams(c.src), ...this.filters, kind: KINDS, sort: '-taken', limit: 500, cursor: c.next, include: INCLUDE })),
       );
       if (!this.alive) return;
       pages.forEach((p, i) => {
@@ -302,17 +318,31 @@ function dedupe(list: Entry[]): Entry[] {
 }
 
 function scopeOf(s: Source): string {
-  return s.type === 'all' ? 'all' : s.type + ':' + s.id;
+  return s.type === 'all' ? 'all' : s.type === 'scope' ? s.id : s.type + ':' + s.id;
 }
 
 function dayParams(s: Source): Record<string, string | boolean> {
-  if (s.type === 'all') return { all: true };
+  if (s.type === 'all' || s.type === 'scope') return { all: true };
   if (s.type === 'library') return { library: s.id };
   return { parent: s.id, recursive: true };
 }
 
 function listParams(s: Source): Record<string, string | boolean> {
+  if (s.type === 'scope') return { all: true };
   if (s.type === 'library') return { library: s.id };
   if (s.type === 'folder') return { parent: s.id, recursive: true };
   return { all: true };
+}
+
+/** Photos already listed, grouped by their day (newest first; undated last), for a grid of search results. */
+export function groupDays(list: Entry[]): GridGroup[] {
+  const byKey = new Map<string, Entry[]>();
+  for (const e of list) {
+    const k = keyOf(e);
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k)!.push(e);
+  }
+  return [...byKey.entries()]
+    .sort((a, b) => (a[0] === 'undated' ? 1 : b[0] === 'undated' ? -1 : a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0))
+    .map(([key, items]) => ({ key, label: key === 'undated' ? 'No date' : dayLabel(key), meta: items.length === 1 ? '1 photo' : n(items.length) + ' photos', count: items.length, aspect: aspectOf(items), items }));
 }

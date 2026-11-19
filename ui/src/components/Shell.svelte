@@ -22,6 +22,7 @@
   import { readDrop } from '../lib/upload/files';
   import { writable } from '../lib/session.svelte';
   import { restoreTransfers } from '../lib/transfers.svelte';
+  import { saveAccent } from '../lib/accent';
 
   onMount(() => {
     startChanges();
@@ -33,12 +34,23 @@
     };
   });
 
+  // The accent kept on the server follows the person to this device.
+  $effect(() => {
+    const a = session.user?.accent;
+    if (a) saveAccent(a);
+  });
+
   const viewing = $derived(router.route.parts[0] === 'photo');
   const screen = $derived(router.page.parts[0] || 'photos');
   const hasPanel = $derived(screen === 'photos' || screen === 'folders');
 
   // Pages for some people and some moments only: loaded when first opened.
-  const lazy = {
+  const lazy: Record<string, () => Promise<{ default: import('svelte').Component<any> }>> = {
+    albums: () => import('../pages/Albums.svelte'),
+    shared: () => import('../pages/Shared.svelte'),
+    search: () => import('../pages/Search.svelte'),
+    keywords: () => import('../pages/Keywords.svelte'),
+    duplicates: () => import('../pages/Duplicates.svelte'),
     overview: () => import('../pages/Overview.svelte'),
     activity: () => import('../pages/Activity.svelte'),
     settings: () => import('../pages/Settings.svelte'),
@@ -70,7 +82,7 @@
     dragging = 0;
     if (ui.upload || !e.dataTransfer) return;
     const files = await readDrop(e.dataTransfer);
-    if (files.length) ui.upload = { files, folder: ui.uploadFolder };
+    if (files.length) ui.upload = { files, folder: ui.uploadFolder, album: ui.uploadAlbum };
   }
 
   function key(e: KeyboardEvent) {
@@ -92,7 +104,7 @@
   $effect(() => {
     // /login and /setup are App's to leave (it knows where the person was going).
     if (screen === 'login' || screen === 'setup') return;
-    const known = ['photos', 'folders', 'trash', 'settings', 'overview', 'activity'];
+    const known = ['photos', 'folders', 'trash', 'settings', 'overview', 'activity', 'albums', 'search', 'keywords', 'duplicates', 'shared'];
     if (!known.includes(screen)) navigate('/photos', { replace: true });
     else if ((screen === 'overview' || screen === 'activity') && !isAdmin()) navigate('/photos', { replace: true });
   });
@@ -116,7 +128,7 @@
           <Folders id={router.page.parts[1] || null} />
         {:else if screen === 'trash'}
           <Trash />
-        {:else if screen === 'overview' || screen === 'activity' || screen === 'settings'}
+        {:else if lazy[screen]}
           {#await lazy[screen]()}
             <div class="empty"><span class="spinner"></span></div>
           {:then m}
@@ -135,6 +147,9 @@
 {/if}
 
 {#if ui.palette}<Palette />{/if}
+{#if ui.dialog}
+  {#await import('./OrganiseDialogs.svelte') then m}<m.default />{/await}
+{/if}
 {#if ui.upload}<UploadDialog />{/if}
 {#if dragging > 0 && session.user}
   <div class="dropzone">

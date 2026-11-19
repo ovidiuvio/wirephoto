@@ -26,3 +26,15 @@ describe('format', () => {
     expect(badge('video', 'a.mp4', 42)).toBe('0:42');
   });
 });
+
+import { parseSize } from './format';
+describe('parseSize', () => {
+  it('reads sizes as people type them', () => {
+    expect(parseSize('500 GB')).toBe(500e9);
+    expect(parseSize('1.5TB')).toBe(1.5e12);
+    expect(parseSize('200m')).toBe(200e6);
+    expect(parseSize('1024')).toBe(1024);
+    expect(parseSize('')).toBe(null);
+    expect(parseSize('lots')).toBe(null);
+  });
+});

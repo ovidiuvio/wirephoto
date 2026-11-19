@@ -5,6 +5,7 @@
   import { boot, session, sessionLost } from './lib/session.svelte';
   import Setup from './pages/Setup.svelte';
   import Login from './pages/Login.svelte';
+  import Invite from './pages/Invite.svelte';
   import Shell from './components/Shell.svelte';
   import Toasts from './components/Toasts.svelte';
   import Icon from './components/Icon.svelte';
@@ -16,6 +17,7 @@
 
   // Where the person is sent: Setup while there is no owner, sign-in without a session, the app otherwise.
   const gate = $derived.by(() => {
+    if (router.route.parts[0] === 'invite' && router.route.parts[1]) return 'invite';
     if (!session.ready) return 'loading';
     if (session.error && !session.state) return 'down';
     if (session.state?.setup) return 'setup';
@@ -50,6 +52,8 @@
       <button class="btn" type="button" onclick={() => location.reload()}>Try again</button>
     </div>
   </div>
+{:else if gate === 'invite'}
+  <Invite />
 {:else if gate === 'setup'}
   <Setup />
 {:else if gate === 'login'}

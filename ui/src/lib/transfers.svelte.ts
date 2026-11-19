@@ -18,6 +18,8 @@ export interface Item {
   result?: string | null;
   stalls?: number;
   sha256?: string | null;
+  /** The entry it became (or already was). */
+  entry?: string | null;
 }
 
 /** Where a job goes: a folder, and how it is said ("Photos › Uploads › 2026-11-19"). */
@@ -28,6 +30,8 @@ export interface Dest {
   where: string;
   /** For the default target: the folder path to find or make under the library's root. */
   makePath?: string[];
+  /** Into an album: its ID (the tus metadata `collection`; files already there are added to it). */
+  collection?: string | null;
 }
 
 export interface Job {

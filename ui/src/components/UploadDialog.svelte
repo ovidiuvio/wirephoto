@@ -15,7 +15,17 @@
   let picked = $state<Picked[]>(ui.upload?.files || []);
   const startFolder = ui.upload?.folder || null;
 
-  let target = $state<'default' | 'here' | 'other'>(startFolder ? 'here' : 'default');
+  const album = ui.upload?.album || null;
+  let target = $state<'default' | 'here' | 'other' | 'album'>(album ? 'album' : startFolder ? 'here' : 'default');
+  // Into an album: its landing folder, or a folder named after it in the uploader's own (POST /v1/uploads/target).
+  let albumDest = $state<Dest | null>(null);
+  let albumError = $state('');
+  if (album) {
+    api.uploadTarget({ collection: album.id }).then(
+      (t) => (albumDest = { folder: t.folder, library: t.library, collection: album.id, where: album.name + ' (' + (libraryById(t.library)?.name || t.library) + (t.path === '/' ? '' : t.path.replace(/\//g, ' › ')) + ')' }),
+      (e) => (albumError = (e as Error).message),
+    );
+  }
   let fallback = $state<Dest | null>(null);
   let here = $state<{ entry: Entry; lib: Library } | null>(null);
   let busy = $state(false);
@@ -76,6 +86,7 @@
       return { folder: browseAt.id, library: browseAt.library, where: (l?.name || '') + (browseAt.path === '/' ? '' : browseAt.path.replace(/\//g, ' › ')) };
     }
     if (target === 'default') return fallback;
+    if (target === 'album') return albumDest;
     return null;
   });
 
@@ -152,6 +163,11 @@
 
   <span class="flabel">Where they go</span>
   <div style="display: flex; flex-direction: column; gap: 4px">
+    {#if album}
+      <button class="preset" class:on={target === 'album'} type="button" disabled={!!albumError} onclick={() => (target = 'album')}>
+        <span class="pt"><Icon name="albums" /></span><b>The album: {album.name}</b><span class="sub">{albumError || (albumDest ? 'Into ' + albumDest.where.replace(album.name + ' ', '') + ', then added to the album' : 'Into its landing folder, then added to the album')}</span>
+      </button>
+    {/if}
     {#if startFolder}
       <button class="preset" class:on={target === 'here'} type="button" onclick={() => (target = 'here')}>
         <span class="pt"><Icon name="folder" /></span><b>{here ? here.lib.name + (here.entry.path === '/' ? '' : here.entry.path.replace(/\//g, ' › ')) : 'This folder'}</b><span class="sub">The folder you are in; a dropped folder keeps its subfolders</span>

@@ -7,8 +7,26 @@
   import { ago, bytes, clock, compact, duration, n, pct, rate, uptime } from '../lib/format';
   import { status, watchStatus, type LibStatus } from '../lib/status.svelte';
   import { ui } from '../lib/ui.svelte';
+  import { fail, toast } from '../lib/toast.svelte';
 
   $effect(() => watchStatus());
+
+  // Pause and resume background work (reading files, previews, hashing); requests are served either way.
+  let pausing = $state(false);
+  async function togglePause() {
+    if (!status.live) return;
+    pausing = true;
+    const was = status.live.paused;
+    try {
+      const r = was ? await api.resume() : await api.pause();
+      status.live.paused = r.paused;
+      toast({ title: r.paused ? 'Background work paused' : 'Background work resumed', message: r.paused ? 'Until resumed, also across restarts. Requests and changes on disk are still served and indexed.' : 'Previews and hashing go on from where they were.' });
+    } catch (e) {
+      fail('Could not ' + (was ? 'resume' : 'pause'), e);
+    } finally {
+      pausing = false;
+    }
+  }
 
   let audit = $state<AuditRow[] | null>(null);
   let auditError = $state<string | null>(null);
@@ -108,6 +126,9 @@
       </div>
       <span class="grow"></span>
       {#if live?.paused}<span class="pill warn" title="wirephoto resume starts it again">BACKGROUND WORK PAUSED</span>{:else if s?.yielding}<span class="pill" title="Background work waits until the API has been idle for {s.yield_seconds} s">YIELDING TO REQUESTS</span>{:else if busy}<span class="pill acc">WORKING</span>{:else if s}<span class="pill ok">UP TO DATE</span>{/if}
+      {#if live}
+        <button class="btn" type="button" disabled={pausing} onclick={togglePause}><Icon name={live.paused ? 'play' : 'pause'} size={14} />{live.paused ? 'Resume background work' : 'Pause background work'}</button>
+      {/if}
     </div>
 
     {#if !s}

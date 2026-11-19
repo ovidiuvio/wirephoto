@@ -8,7 +8,8 @@
   import { dayLabel, dayOf, n } from '../lib/format';
   import { back, navigate } from '../lib/router.svelte';
   import { trash } from '../lib/actions';
-  import { libraryById } from '../lib/session.svelte';
+  import { feature, libraryById } from '../lib/session.svelte';
+  import { annotate, INCLUDE, keyChange } from '../lib/organise.svelte';
   import { store, toggleInfo, ui, viewer } from '../lib/ui.svelte';
 
   let { id }: { id: string } = $props();
@@ -29,10 +30,15 @@
     const known = viewer.list.find((e) => e.id === want);
     error = null;
     if (known) entry = known;
-    api.entry(want).then(
+    api.entry(want, feature('annotations') ? INCLUDE : undefined).then(
       (e) => {
         if (want !== id) return;
-        entry = e;
+        // The grid's own entry, freshened: what is changed here shows there too.
+        const k = viewer.list.find((x) => x.id === want);
+        if (k) {
+          Object.assign(k, e);
+          entry = k;
+        } else entry = e;
         // Opened from a link: step through its folder.
         if (!viewer.list.some((x) => x.id === e.id) && e.parent) {
           viewer.back = '/folders/' + e.parent;
@@ -105,6 +111,26 @@
     if (document.querySelector('.ov')) return;
     const t = e.target as HTMLElement;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    if (entry && feature('annotations') && !e.metaKey && !e.ctrlKey) {
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        ui.dialog = { kind: 'keywords', entries: [entry] };
+        return;
+      }
+      if (e.key.toLowerCase() === 'a' && feature('collections')) {
+        e.preventDefault();
+        ui.dialog = { kind: e.shiftKey ? 'new-album' : 'albums', entries: [entry] };
+        return;
+      }
+      const set = keyChange(e, [entry]);
+      if (set) {
+        e.preventDefault();
+        void annotate([entry], set, { quiet: true });
+        // Shift with a culling key applies it and moves on (Lightroom).
+        if (e.shiftKey) go(1);
+        return;
+      }
+    }
     if (e.key === 'ArrowRight') go(1);
     else if (e.key === 'ArrowLeft') go(-1);
     else if (e.key === 'Escape') close();

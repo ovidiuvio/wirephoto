@@ -1,14 +1,11 @@
+// Two apps from one page: the guest gallery at /s/<token> (small, phone first, no account) and the signed-in app.
+// Each is its own chunk, so a guest never downloads the app (docs/proposal-ui.md 3.1).
 import '@fontsource-variable/inter';
 import './styles/tokens.css';
-import './styles/app.css';
-import { mount } from 'svelte';
-import App from './App.svelte';
 import { applyAccent, savedAccent } from './lib/accent';
-import { startRouter } from './lib/router.svelte';
 
 applyAccent(savedAccent());
-startRouter();
 
-const app = mount(App, { target: document.getElementById('app')! });
-
-export default app;
+const target = document.getElementById('app')!;
+if (location.pathname.startsWith('/s/')) void import('./guest/guest').then((m) => m.start(target));
+else void import('./app').then((m) => m.start(target));

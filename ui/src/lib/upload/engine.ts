@@ -237,6 +237,11 @@ async function run(job: Job) {
     };
     await Promise.all(Array.from({ length: Math.min(PARALLEL, runnable.length) }, lane));
     check(r);
+    // Into an album: the files that were there already (skipped, copied) join it too; tus uploads joined it themselves.
+    if (job.dest.collection) {
+      const ids = job.items.filter((it) => (it.state === 'skipped' || it.state === 'copied' || (it.state === 'done' && !session.info?.uploads?.tus)) && it.entry).map((it) => it.entry!);
+      if (ids.length) await api.addItems(job.dest.collection, ids).catch((e) => toast({ kind: 'error', title: 'Some photos did not join the album', message: (e as Error).message }));
+    }
     job.state = failed ? 'failed' : 'done';
     job.finished = Date.now();
     const c = countsOf(job);
@@ -248,10 +253,11 @@ async function run(job: Job) {
       if (c.skipped) parts.push(c.skipped + ' already there');
       if (c.copied) parts.push(c.copied + ' copied on the server');
       const folder = job.dest.folder;
+      const album = job.dest.collection;
       toast({
         title: 'Uploaded ' + job.title,
         message: parts.join(' · ') + ' · ' + job.where,
-        action: folder ? { label: 'Show', run: () => navigate('/folders/' + encodeURIComponent(folder)) } : undefined,
+        action: album ? { label: 'Show', run: () => navigate('/albums/' + encodeURIComponent(album)) } : folder ? { label: 'Show', run: () => navigate('/folders/' + encodeURIComponent(folder)) } : undefined,
       });
     }
   } catch (e) {
@@ -393,6 +399,7 @@ async function one(job: Job, r: Run, it: Item): Promise<boolean> {
   if (found && found.where === 'here') {
     it.state = 'skipped';
     it.result = found.name;
+    it.entry = found.entry.id;
     save();
     return true;
   }
@@ -414,6 +421,7 @@ async function send(job: Job, r: Run, it: Item): Promise<boolean> {
           const e = await api.copy(folder, src.id);
           it.state = 'copied';
           it.result = e.name;
+          it.entry = e.id;
           save();
           return true;
         } catch (e) {
@@ -422,9 +430,10 @@ async function send(job: Job, r: Run, it: Item): Promise<boolean> {
           r.copyOf.set(it, null);
         }
       }
-      const res = await put(folder, file, it, r);
+      const res = await put(folder, file, it, r, job.dest.collection || null);
       it.state = res.created ? 'done' : 'skipped';
       it.result = res.name;
+      it.entry = res.id || null;
       it.error = null;
       save();
       return true;
@@ -443,14 +452,16 @@ async function send(job: Job, r: Run, it: Item): Promise<boolean> {
 }
 
 /** Bytes up: tus when the server has it (GET /v1 `uploads.tus`), else one PUT. */
-function put(folder: string, file: File, it: Item, r: Run): Promise<{ name: string; created: boolean }> {
+type Stored = { name: string; created: boolean; id?: string };
+
+function put(folder: string, file: File, it: Item, r: Run, collection: string | null): Promise<Stored> {
   const endpoint = session.info?.uploads?.tus;
-  return endpoint ? tusUpload(endpoint, folder, file, it, r) : plainPut(folder, file, it, r);
+  return endpoint ? tusUpload(endpoint, folder, file, it, r, collection) : plainPut(folder, file, it, r);
 }
 
-function tusUpload(endpoint: string, folder: string, file: File, it: Item, r: Run): Promise<{ name: string; created: boolean }> {
+function tusUpload(endpoint: string, folder: string, file: File, it: Item, r: Run, collection: string | null): Promise<Stored> {
   return new Promise((resolve, reject) => {
-    let outcome: { name: string; created: boolean } | null = null;
+    let outcome: Stored | null = null;
     let settled = false;
     let lastMove = Date.now();
     let allSent = false;
@@ -465,7 +476,8 @@ function tusUpload(endpoint: string, folder: string, file: File, it: Item, r: Ru
     const upload = new tus.Upload(file, {
       endpoint,
       headers: { 'X-Wirephoto': '1' },
-      metadata: { parent: folder, filename: it.name, ...(it.sha256 ? { sha256: it.sha256 } : {}) },
+      // Into an album: the server adds the stored file to it, even after a restart (proposal 6.12).
+      metadata: { parent: folder, filename: it.name, ...(it.sha256 ? { sha256: it.sha256 } : {}), ...(collection ? { collection } : {}) },
       uploadDataDuringCreation: file.size <= CREATE_WITH_DATA_MAX,
       retryDelays: [0, 1000, 3000, 5000, 10000],
       removeFingerprintOnSuccess: true,
@@ -482,7 +494,7 @@ function tusUpload(endpoint: string, folder: string, file: File, it: Item, r: Ru
         const id = res.getHeader('Wirephoto-Entry');
         if (id) {
           const nm = res.getHeader('Wirephoto-Entry-Name');
-          outcome = { name: nm ? decodeURIComponent(nm) : it.name, created: res.getHeader('Wirephoto-Stored') !== 'existed' };
+          outcome = { id, name: nm ? decodeURIComponent(nm) : it.name, created: res.getHeader('Wirephoto-Stored') !== 'existed' };
         }
       },
       onSuccess: () => {
@@ -490,7 +502,7 @@ function tusUpload(endpoint: string, folder: string, file: File, it: Item, r: Ru
         // Complete, but the answer that said what was stored did not reach the page: the server keeps it an hour.
         const path = new URL(upload.url || '', location.href).pathname;
         get<{ entry?: Entry; created?: boolean }>(path)
-          .then((b) => finish(() => resolve({ name: b?.entry?.name || it.name, created: !!b?.created })))
+          .then((b) => finish(() => resolve({ id: b?.entry?.id, name: b?.entry?.name || it.name, created: !!b?.created })))
           .catch((e) => finish(() => reject(e)));
       },
       onError: (err) => finish(() => reject(tusError(err))),
@@ -536,7 +548,7 @@ function tusError(err: Error & { originalResponse?: tus.HttpResponse | null }): 
 
 const hexToBase64 = (hex: string) => btoa(String.fromCharCode(...(hex.match(/../g) || []).map((h) => parseInt(h, 16))));
 
-function plainPut(folder: string, file: File, it: Item, r: Run): Promise<{ name: string; created: boolean }> {
+function plainPut(folder: string, file: File, it: Item, r: Run): Promise<Stored> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', '/v1/entries/' + encodeURIComponent(folder) + '/children/' + encodeURIComponent(it.name));
@@ -557,7 +569,7 @@ function plainPut(folder: string, file: File, it: Item, r: Run): Promise<{ name:
       } catch {
         /* not JSON */
       }
-      if (xhr.status >= 200 && xhr.status < 300) resolve({ name: body?.name || it.name, created: xhr.status === 201 });
+      if (xhr.status >= 200 && xhr.status < 300) resolve({ id: body?.id, name: body?.name || it.name, created: xhr.status === 201 });
       else reject(new ApiError(xhr.status, body?.detail || 'The server answered ' + xhr.status, body?.code));
     };
     xhr.onerror = () => reject(new ApiError(0, 'The connection to the server failed'));

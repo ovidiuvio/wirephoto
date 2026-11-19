@@ -143,3 +143,13 @@ export function badge(kind: string, name: string, durationSecs?: number): string
   const ext = name.split('.').pop()?.toUpperCase() || '';
   return ext === 'HEIC' || ext === 'HEIF' || ext === 'AVIF' || ext === 'PNG' || ext === 'GIF' ? ext : '';
 }
+
+/** "500 GB", "1.5TB", "200M", "1048576" as bytes (decimal units, as the server's sizes); null when empty or unreadable. */
+export function parseSize(text: string): number | null {
+  const m = /^\s*([\d.]+)\s*([kmgt]?)(i?b?)?\s*$/i.exec(text || '');
+  if (!m) return null;
+  const v = parseFloat(m[1]);
+  if (!isFinite(v)) return null;
+  const mult: Record<string, number> = { '': 1, k: 1e3, m: 1e6, g: 1e9, t: 1e12 };
+  return Math.round(v * mult[m[2].toLowerCase()]);
+}

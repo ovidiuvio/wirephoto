@@ -9,9 +9,12 @@
   import Modal from '../components/Modal.svelte';
   import { api, type Entry, type Library } from '../lib/api';
   import { compact, n, plural } from '../lib/format';
-  import { navigate } from '../lib/router.svelte';
-  import { libraryById, session } from '../lib/session.svelte';
-  import { onChange, onFilled } from '../lib/changes.svelte';
+  import { navigate, router } from '../lib/router.svelte';
+  import { feature, libraryById, session } from '../lib/session.svelte';
+  import { INCLUDE } from '../lib/organise.svelte';
+  import FilterChips from '../components/FilterChips.svelte';
+  import { onAnnotation, onChange, onFilled } from '../lib/changes.svelte';
+  import { patchAnnotations } from '../lib/organise.svelte';
   import { KINDS } from '../lib/timeline.svelte';
   import { anchor, selection } from '../lib/selection.svelte';
   import { openViewer, toggleInfo, ui } from '../lib/ui.svelte';
@@ -20,6 +23,7 @@
   import { fail, toast } from '../lib/toast.svelte';
 
   let { id }: { id: string | null } = $props();
+  let sharing = $state(false);
 
   let folder = $state<Entry | null>(null);
   let chain = $state<Entry[]>([]);
@@ -37,7 +41,14 @@
       error = null;
     }
     try {
-      const [f, kids] = await Promise.all([api.entry(fid), api.entriesAll({ parent: fid, sort: 'name' })]);
+      const filt = filters();
+      const filtered = Object.keys(filt).length > 0;
+      const inc = feature('annotations') ? INCLUDE : undefined;
+      const [f, kids, matching] = await Promise.all([
+        api.entry(fid),
+        api.entriesAll({ parent: fid, sort: 'name', include: inc }),
+        filtered ? api.entriesAll({ parent: fid, sort: 'name', kind: KINDS, include: inc, ...filt }) : Promise.resolve(null),
+      ]);
       if (my !== seq) return;
       if (f.kind !== 'folder') {
         navigate('/folders/' + encodeURIComponent(f.parent || ''), { replace: true });
@@ -46,8 +57,9 @@
       folder = f;
       const live = kids.filter((e) => !e.trashed);
       subs = live.filter((e) => e.kind === 'folder');
-      photos = live.filter((e) => e.kind === 'image' || e.kind === 'raw' || e.kind === 'video');
-      others = live.length - subs.length - photos.length;
+      const all = live.filter((e) => e.kind === 'image' || e.kind === 'raw' || e.kind === 'video');
+      others = live.length - subs.length - all.length;
+      photos = matching ? matching.filter((e) => !e.trashed) : all;
       if (!quiet) {
         void reveal(f);
         void ancestors(f, my);
@@ -71,7 +83,15 @@
     if (my === seq) chain = out;
   }
 
+  // Filters (6.3) as on the timeline, from the URL.
+  const filterKey = $derived(['rating', 'flag', 'label', 'favourite', 'keyword'].map((k) => router.page.query.get(k) || '').join('|'));
+  function filters(): Record<string, string> {
+    const q = new URLSearchParams(location.search);
+    return Object.fromEntries(['rating', 'flag', 'label', 'favourite', 'keyword'].filter((k) => q.get(k)).map((k) => [k, q.get(k)!]));
+  }
+
   $effect(() => {
+    void filterKey;
     if (id) void load(id);
     else {
       folder = null;
@@ -110,7 +130,9 @@
     const b = onFilled((parents) => {
       if (folder && parents.includes(folder.id)) soon();
     });
+    const c = onAnnotation((x) => photos && patchAnnotations(photos, x));
     return () => {
+      c();
       a();
       b();
     };
@@ -204,12 +226,14 @@
             <span class="ttl ell" style="min-width: 48px">{isRoot ? lib?.name : folder.name}</span>
             {#if readOnly}<span class="pill" title={why}>READ-ONLY</span>{/if}
           </div>
+          {#if feature('shares')}<button class="ibtn hide-s" type="button" disabled={readOnly} aria-label="Share a link to this folder" title={why || 'Share a link'} onclick={() => (sharing = true)}><Icon name="share" /></button>{/if}
           <button class="ibtn hide-s" type="button" disabled={readOnly} aria-label="New folder" title={why || 'New folder'} onclick={() => (dialog = { kind: 'new', name: '', busy: false, error: '' })}><Icon name="folderPlus" /></button>
           <button class="btn sm ghost" type="button" disabled={readOnly} title={why || 'Upload into this folder'} onclick={() => (ui.upload = { files: [], folder: folder?.id })}><Icon name="upload" size={14} /><span class="hide-s">Upload here</span></button>
           {#if !isRoot}
             <button class="ibtn hide-s" type="button" disabled={readOnly} aria-label="Rename this folder" title={why || 'Rename (F2)'} onclick={() => (dialog = { kind: 'rename', target: folder!, name: folder!.name, busy: false, error: '' })}><Icon name="tag" /></button>
             <button class="ibtn hide-s" type="button" disabled={readOnly} aria-label="Move this folder to the trash" title={why || 'Move to trash'} onclick={() => trashFolder(folder!)}><Icon name="trash" /></button>
           {/if}
+          <FilterChips />
           <button class="ibtn hide-s" class:on={ui.info} type="button" aria-label="Info panel (I)" onclick={() => toggleInfo()}><Icon name="info" /></button>
         {:else}
           <span class="ttl">Folders</span>
@@ -251,6 +275,12 @@
     <InfoPanel entry={infoEntry} onclose={() => toggleInfo(false)} empty={folder ? (folder.counts ? n(folder.counts.files) + ' files and ' + n(folder.counts.folders) + ' folders in ' + folder.name + '. Select a photo to see its facts.' : '') : ''} />
   {/if}
 </div>
+
+{#if sharing && folder}
+  {#await import('../components/ShareDialog.svelte') then m}
+    <m.default target={folder.id} kind="folder" name={folder.parent ? folder.name : lib?.name || folder.name} onclose={() => (sharing = false)} />
+  {/await}
+{/if}
 
 {#if dialog}
   <Modal title={dialog.kind === 'new' ? 'New folder in ' + (folder?.name || '') : 'Rename “' + (dialog.target?.name || '') + '”'} onclose={() => (dialog = null)}>

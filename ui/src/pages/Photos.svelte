@@ -5,12 +5,14 @@
   import SelectionBar from '../components/SelectionBar.svelte';
   import InfoPanel from '../components/InfoPanel.svelte';
   import Icon from '../components/Icon.svelte';
+  import FilterChips from '../components/FilterChips.svelte';
   import { api, type Entry } from '../lib/api';
   import { n, pct } from '../lib/format';
   import { navigate, router, setQuery } from '../lib/router.svelte';
-  import { hasMine, isMine, libraryById, session, writable } from '../lib/session.svelte';
+  import { hasMine, hasShared, isMine, libraryById, session, writable } from '../lib/session.svelte';
   import { KINDS, TimelineModel, type Source } from '../lib/timeline.svelte';
-  import { onChange, onFilled } from '../lib/changes.svelte';
+  import { onAnnotation, onChange, onFilled } from '../lib/changes.svelte';
+  import { patchAnnotations } from '../lib/organise.svelte';
   import { anchor, selection } from '../lib/selection.svelte';
   import { openViewer, toggleInfo, ui } from '../lib/ui.svelte';
   import { status } from '../lib/status.svelte';
@@ -31,16 +33,20 @@
     if (s.startsWith('library:')) return { index: [{ type: 'library', id: s.slice(8) }], list: [{ type: 'library', id: s.slice(8) }] };
     if (s.startsWith('folder:')) return { index: [{ type: 'folder', id: s.slice(7) }], list: [{ type: 'folder', id: s.slice(7) }] };
     if (s === 'mine' || s === 'shared') {
-      const pick = libs.filter((l) => (s === 'mine' ? isMine(l) : !isMine(l))).map((l) => ({ type: 'library' as const, id: l.id }));
-      return { index: pick, list: pick };
+      const pick = libs.filter((l) => !l.virtual && (s === 'mine' ? isMine(l) : !isMine(l))).map((l) => ({ type: 'library' as const, id: l.id }));
+      return { index: [{ type: 'scope', id: s }], list: pick };
     }
-    return { index: [{ type: 'all' }], list: libs.map((l) => ({ type: 'library' as const, id: l.id })) };
+    return { index: [{ type: 'all' }], list: [{ type: 'all' }] };
   }
+
+  // Filters (6.3) from the URL: ?rating=>=4&flag=pick&label=red&favourite=true&keyword=Travel/Portugal.
+  const filterKey = $derived(['rating', 'flag', 'label', 'favourite', 'keyword'].map((k) => k + '=' + (router.page.query.get(k) || '')).join('&'));
+  const filters = $derived(Object.fromEntries(filterKey.split('&').map((x) => x.split('=')).filter(([, v]) => v).map(([k, ...v]) => [k, v.join('=')])));
 
   let model = $state<TimelineModel | null>(null);
   $effect(() => {
     const src = sourcesFor(scope);
-    const m = new TimelineModel(src.index, src.list);
+    const m = new TimelineModel(src.index, src.list, filters);
     model = m;
     void m.start();
     return () => m.destroy();
@@ -64,7 +70,9 @@
       if (c.type === 'deleted' || inScope(c.entry)) model.apply(c.entry, c.type);
     });
     const offFilled = onFilled((parents) => void reconcile(parents));
+    const offAnn = onAnnotation((a) => model && patchAnnotations(model.days.flatMap((d) => d.items || []), a));
     return () => {
+      offAnn();
       offChange();
       offFilled();
     };
@@ -104,6 +112,8 @@
   const crumb = $derived(lib ? lib.name + (folder && folder.path !== '/' ? folder.path.replace(/\//g, ' › ') : '') : '');
   const seg = $derived(scope === 'mine' || scope === 'shared' ? scope : 'all');
   const mineOk = $derived(hasMine());
+  const sharedOk = $derived(hasShared());
+  const filtered = $derived(Object.keys(filters).length > 0);
 
   const indexing = $derived(session.libraries.find((l) => l.indexing && (!lib || l.id === lib.id))?.indexing);
 
@@ -143,8 +153,8 @@
       <div class="bar">
         <div class="seg" role="group" aria-label="Whose photos">
           <button class:on={seg === 'all' && !crumb} type="button" onclick={() => setQuery({ scope: null })}>Everything</button>
-          <button class:on={seg === 'mine'} type="button" disabled={!mineOk} title={mineOk ? 'Your private libraries' : 'You have no private library yet'} onclick={() => setQuery({ scope: 'mine' })}>Mine</button>
-          <button class:on={seg === 'shared'} type="button" onclick={() => setQuery({ scope: 'shared' })}>Shared</button>
+          <button class:on={seg === 'mine'} type="button" disabled={!mineOk} title={mineOk ? 'Your own libraries' : 'You have no library of your own yet'} onclick={() => setQuery({ scope: 'mine' })}>Mine</button>
+          <button class:on={seg === 'shared'} type="button" disabled={!sharedOk} title={sharedOk ? 'Libraries others share with you' : 'Nobody shares a library with you'} onclick={() => setQuery({ scope: 'shared' })}>Shared</button>
         </div>
         {#if crumb}
           <div class="crumbs">
@@ -153,6 +163,7 @@
         {/if}
         <span class="meta num hide-s">{model?.mode === 'list' && !model.exhausted ? 'newest ' + n(model.total) + ' so far' : model ? (model.total === 1 ? '1 photo' : n(model.total) + ' photos') : ''}</span>
         <span class="grow"></span>
+        <FilterChips />
         <button class="ibtn hide-s" class:on={ui.info} type="button" aria-label="Info panel (I)" title="Info (I)" onclick={() => toggleInfo()}><Icon name="info" /></button>
       </div>
     {/if}
@@ -163,7 +174,10 @@
       <div class="empty"><Icon name="alert" size={20} /><div>{model.error}</div><button class="btn sm" type="button" onclick={() => model?.start()}>Try again</button></div>
     {:else if !model.days.length && model.exhausted}
       <div class="empty">
-        {#if indexing}
+        {#if filtered}
+          <div>No photos match these filters{crumb ? ' in ' + crumb : ''}.</div>
+          <button class="btn sm" type="button" onclick={() => setQuery({ rating: null, flag: null, label: null, favourite: null, keyword: null })}>Clear the filters</button>
+        {:else if indexing}
           <div class="t2">{lib?.name || 'The library'} is still being read: {n(indexing.done)} of {n(indexing.total)}</div>
           <div class="track"><i style:width="{pct(indexing.done, indexing.total)}%"></i></div>
         {:else if bgwork}

@@ -10,6 +10,8 @@
   import Keys from './settings/Keys.svelte';
   import Libraries from './settings/Libraries.svelte';
   import Users from './settings/Users.svelte';
+  import Server from './settings/Server.svelte';
+  import { SECTIONS } from '../lib/settings';
 
   const section = $derived(router.route.parts[1] || '');
 
@@ -25,14 +27,20 @@
     },
     ...(isAdmin()
       ? [{ label: 'Engine', items: [
-          { id: 'overview', label: 'Status', icon: 'pulse' as IconName, href: '/overview' },
-          { id: 'activity', label: 'Logs and audit', icon: 'list' as IconName, href: '/activity' },
+          { id: 'network', label: 'Network', icon: 'globe' as IconName },
+          { id: 'people', label: 'People', icon: 'user' as IconName },
+          { id: 'previews', label: 'Previews', icon: 'photos' as IconName },
+          { id: 'decoding', label: 'Decoding', icon: 'cpu' as IconName },
+          { id: 'background', label: 'Background work', icon: 'pulse' as IconName },
+          { id: 'logs', label: 'Logs and audit', icon: 'list' as IconName },
+          { id: 'server', label: 'Server', icon: 'server' as IconName },
+          { id: 'activity', label: 'Activity', icon: 'activity' as IconName, href: '/activity' },
         ] }]
       : []),
   ]);
 
   $effect(() => {
-    const known = ['account', 'libraries', 'keys', ...(isAdmin() ? ['users'] : [])];
+    const known = ['account', 'libraries', 'keys', ...(isAdmin() ? ['users', ...Object.keys(SECTIONS)] : [])];
     // Only while Settings is the page: a route leaving it must not be sent back here.
     if (router.route.parts[0] === 'settings' && !known.includes(section)) navigate('/settings/account', { replace: true });
   });
@@ -67,6 +75,8 @@
         <Libraries />
       {:else if section === 'users'}
         <Users />
+      {:else if SECTIONS[section]}
+        {#key section}<Server {section} />{/key}
       {/if}
     </div>
   </main>

@@ -1,6 +1,6 @@
 // The shell's own state: what is open, row height, what the viewer steps through.
 
-import type { Entry } from './api';
+import type { Collection, Entry } from './api';
 import { ROW_DEFAULT, ROW_DEFAULT_PHONE, ROW_MAX, ROW_MIN } from './layout';
 
 const store = {
@@ -35,9 +35,13 @@ export const ui = $state({
   accountMenu: false,
   drawer: false,
   /** The upload dialog: files picked or dropped, waiting for where they go. */
-  upload: null as null | { files: { rel: string; file: File }[]; folder?: string | null },
+  upload: null as null | { files: { rel: string; file: File }[]; folder?: string | null; album?: Collection | null },
   /** Where the current screen's uploads go when not chosen otherwise (a folder's view sets its folder). */
   uploadFolder: null as string | null,
+  /** …and the album, when the screen is one (uploads land in its landing folder and join it). */
+  uploadAlbum: null as Collection | null,
+  /** The organising dialogs (albums picker, new album, keywords), over any screen; loaded when first used. */
+  dialog: null as null | { kind: 'albums' | 'new-album' | 'keywords'; entries: Entry[]; done?: (c?: Collection) => void },
   /** What the bottom bar says the screen shows ("Photos · 2,410"). */
   scope: { name: '', count: '' },
 });

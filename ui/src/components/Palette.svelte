@@ -4,7 +4,8 @@
   import Icon from './Icon.svelte';
   import type { IconName } from '../lib/icons';
   import { navigate } from '../lib/router.svelte';
-  import { isAdmin, session, writable } from '../lib/session.svelte';
+  import { feature, isAdmin, session, writable } from '../lib/session.svelte';
+  import { api, type Suggestion } from '../lib/api';
   import { ui } from '../lib/ui.svelte';
 
   interface Item {
@@ -24,6 +25,13 @@
     { label: 'Photos', sub: 'Everything, newest first', icon: 'photos', run: go('/photos') },
     { label: 'Folders', sub: 'The libraries as they are on disk', icon: 'folder', run: go('/folders') },
     { label: 'Trash', sub: 'Restore what was deleted', icon: 'trash', run: go('/trash') },
+    ...(feature('collections') ? [{ label: 'Albums', sub: 'Albums, smart albums and sets', icon: 'albums' as IconName, run: go('/albums') }] : []),
+    ...(feature('annotations') ? [
+      { label: 'Favourites', sub: 'The photos you marked with a heart', icon: 'heart' as IconName, run: go('/photos?favourite=true') },
+      { label: 'Keywords', sub: 'The keyword tree', icon: 'tag' as IconName, run: go('/keywords') },
+    ] : []),
+    { label: 'Duplicates', sub: 'Files with the same bytes', icon: 'dup', run: go('/duplicates') },
+    ...(feature('shares') ? [{ label: 'Shared', sub: 'Shared with me, shared by me', icon: 'people' as IconName, run: go('/shared') }] : []),
     ...(writable().length ? [{ label: 'Upload photos', sub: 'Files or a folder from this device', icon: 'upload' as IconName, run: () => (ui.upload = { files: [], folder: ui.uploadFolder }) }] : []),
     { label: 'Account and appearance', sub: 'Settings › Account · accent colour, sign out', icon: 'user', run: go('/settings/account') },
     { label: 'Keys', sub: 'Settings › Keys · connect lith, lithmakase, scripts', icon: 'key', run: go('/settings/keys') },
@@ -40,10 +48,45 @@
     ...session.libraries.map((l) => ({ label: l.name, sub: 'Library · folders', icon: 'folder' as IconName, run: go('/folders/' + encodeURIComponent(l.root)) })),
   ]);
 
+  // Suggestions from the server (albums, folders, keywords, dates) while typing, and the search itself.
+  let suggestions = $state<Suggestion[]>([]);
+  let timer = 0;
+  let ctl: AbortController | null = null;
+  $effect(() => {
+    const t = q.trim();
+    clearTimeout(timer);
+    ctl?.abort();
+    if (!t || !feature('search')) {
+      suggestions = [];
+      return;
+    }
+    timer = window.setTimeout(() => {
+      ctl = new AbortController();
+      api.suggest(t, ctl.signal).then((r) => (suggestions = r.items), () => {});
+    }, 150);
+  });
+
+  const ICONS: Record<string, IconName> = { album: 'albums', smart: 'smart', set: 'folder', folder: 'folder', keyword: 'tag', date: 'calendar' };
+  function suggestionItem(sg: Suggestion): Item {
+    const to =
+      sg.type === 'album' || sg.type === 'smart' ? '/albums/' + sg.id
+      : sg.type === 'set' ? '/albums?set=' + sg.id
+      : sg.type === 'folder' ? '/folders/' + sg.id
+      : '/search?q=' + encodeURIComponent(sg.query);
+    const sub =
+      sg.type === 'folder' ? 'Folder · ' + (session.libraries.find((l) => l.id === sg.library)?.name || '') + (sg.path || '')
+      : sg.type === 'keyword' ? 'Keyword' + (sg.count ? ' · ' + sg.count + ' photos' : '')
+      : sg.type === 'date' ? 'Photos taken then'
+      : sg.type === 'smart' ? 'Smart album' : sg.type === 'set' ? 'Set of albums' : 'Album';
+    return { label: sg.name, sub, icon: ICONS[sg.type] || 'search', run: go(to) };
+  }
+
   const shown = $derived.by(() => {
     const t = q.trim().toLowerCase();
     if (!t) return all.slice(0, 9);
-    return all.filter((i) => (i.label + ' ' + i.sub).toLowerCase().includes(t)).slice(0, 12);
+    const jumps = all.filter((i) => (i.label + ' ' + i.sub).toLowerCase().includes(t)).slice(0, 6);
+    const search: Item[] = feature('search') ? [{ label: 'Search for “' + q.trim() + '”', sub: 'Photos by name, path, rating, keyword…', icon: 'search', run: go('/search?q=' + encodeURIComponent(q.trim())) }] : [];
+    return [...search, ...suggestions.slice(0, 10).map(suggestionItem), ...jumps];
   });
 
   $effect(() => {
@@ -86,7 +129,7 @@
   <div class="modal pal" role="dialog" aria-modal="true" aria-label="Search and jump" style="width: 560px">
     <div class="pal-in">
       <Icon name="search" />
-      <input bind:this={input} bind:value={q} class="grow" type="text" placeholder="Jump to a screen, a setting, a library…" aria-label="Search" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-activedescendant={shown[at] ? 'pal-' + at : undefined} onkeydown={key} />
+      <input bind:this={input} bind:value={q} class="grow" type="text" placeholder="Search photos, albums, folders, keywords, settings…" aria-label="Search" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-activedescendant={shown[at] ? 'pal-' + at : undefined} onkeydown={key} />
       <span class="kbd">Esc</span>
     </div>
     <div class="pal-list" id="pal-list" role="listbox">
@@ -95,7 +138,7 @@
           <span class="pt"><Icon name={i.icon} /></span><b>{i.label}</b><span class="sub">{i.sub}</span>
         </button>
       {/each}
-      {#if !shown.length}<p class="hint" style="padding: 12px">Nothing by that name. Searching photos comes with the server’s search.</p>{/if}
+      {#if !shown.length}<p class="hint" style="padding: 12px">Nothing by that name.</p>{/if}
     </div>
   </div>
 </div>

@@ -16,14 +16,15 @@ export const session = $state<{
 export const isAdmin = () => session.user?.role === 'owner' || session.user?.role === 'admin';
 export const isOwner = () => session.user?.role === 'owner';
 
-/** Libraries that are the person's own: personal, or private and owned by them. */
+/** Libraries that are the person's own: their personal library, or one they own (the server's `scope=mine`). */
 export function isMine(l: Library): boolean {
   const me = session.user?.id;
-  return !!l.personal || (l.visibility === 'private' && !!me && l.owner?.id === me);
+  return !!l.personal || (!!me && l.owner?.id === me);
 }
 
-/** Whether "Mine" can mean anything yet: the server says which libraries are personal or private. */
+/** Whether "Mine" and "Shared" can mean anything: some libraries are the person's, some are others'. */
 export const hasMine = () => session.libraries.some(isMine);
+export const hasShared = () => session.libraries.some((l) => !isMine(l) && !l.virtual);
 
 export const writable = () => session.libraries.filter((l) => !l.readOnly && l.access !== 'read' && !l.offline);
 

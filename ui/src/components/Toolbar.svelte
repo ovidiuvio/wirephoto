@@ -38,7 +38,7 @@
   </button>
   <div class="tb-right">
     {#if writable().length}
-      <button class="chip upload-chip" type="button" onclick={() => (ui.upload = { files: [], folder: ui.uploadFolder })}><Icon name="upload" size={14} />Upload</button>
+      <button class="chip upload-chip" type="button" onclick={() => (ui.upload = { files: [], folder: ui.uploadFolder, album: ui.uploadAlbum })}><Icon name="upload" size={14} />Upload</button>
     {/if}
     {#if t.running || t.failed || t.interrupted}
       <button class="tile hide-s" type="button" class:on={ui.drawer} aria-label={t.running ? `Uploads: ${t.files - t.filesDone} to go` : 'Uploads that need you'} data-tip="Transfers" onclick={() => (ui.drawer = !ui.drawer)}>

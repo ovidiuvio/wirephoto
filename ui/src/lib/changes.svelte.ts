@@ -7,6 +7,9 @@ export interface Change {
   seq: number;
   type: 'created' | 'updated' | 'deleted';
   entry: Entry;
+  /** `collections` or `annotations` (topics=): then `object` is what changed, and `entry` is null. */
+  topic?: string;
+  object?: any;
 }
 
 export const live = $state<{ connected: boolean; since: number | null }>({ connected: false, since: null });
@@ -17,10 +20,26 @@ let ctl: AbortController | null = null;
 let lastId: string | null = null;
 let retry = 1000;
 let coalesce = true;
+// Albums and annotations as they change (another tab, lithmakase, a member): asked for, dropped if refused.
+let topics = true;
 
 export function onChange(fn: Listener) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+/** An album, set or smart album changed (its card), or left (`{id, trashed: true}`). */
+const colListeners = new Set<(c: any) => void>();
+export function onCollection(fn: (c: any) => void) {
+  colListeners.add(fn);
+  return () => colListeners.delete(fn);
+}
+
+/** An entry's annotations changed: `{entry, rating, flag, label, keywords, favourite, …}`. */
+const annListeners = new Set<(a: any) => void>();
+export function onAnnotation(fn: (a: any) => void) {
+  annListeners.add(fn);
+  return () => annListeners.delete(fn);
 }
 
 /** Folders whose entries changed (a `filled` event): what is on screen from them is read again. */
@@ -47,10 +66,12 @@ async function run(signal: AbortSignal) {
     try {
       const headers: Record<string, string> = { Accept: 'text/event-stream' };
       if (lastId) headers['Last-Event-ID'] = lastId;
-      const res = await fetch('/v1/changes' + (coalesce ? '?coalesce=true' : ''), { headers, credentials: 'same-origin', cache: 'no-store', signal });
-      // A server without `coalesce` refuses the unknown option: ask without it.
-      if (res.status === 400 && coalesce) {
-        coalesce = false;
+      const q = [coalesce ? 'coalesce=true' : '', topics ? 'topics=entries,collections,annotations' : ''].filter(Boolean).join('&');
+      const res = await fetch('/v1/changes' + (q ? '?' + q : ''), { headers, credentials: 'same-origin', cache: 'no-store', signal });
+      // A server without these options refuses them: ask without them, the newest first.
+      if (res.status === 400 && (topics || coalesce)) {
+        if (topics) topics = false;
+        else coalesce = false;
         continue;
       }
       if (res.status === 401) {
@@ -121,6 +142,16 @@ function dispatch(block: string) {
     const parsed = JSON.parse(data.join('\n'));
     const list: Change[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed.changes) ? parsed.changes : [parsed];
     for (const c of list) {
+      if (c?.topic === 'collections' && c.object) {
+        live.since = c.seq ?? live.since;
+        colListeners.forEach((fn) => fn(c.object));
+        continue;
+      }
+      if (c?.topic === 'annotations' && c.object) {
+        live.since = c.seq ?? live.since;
+        annListeners.forEach((fn) => fn(c.object));
+        continue;
+      }
       if (!c || !c.entry) continue;
       live.since = c.seq ?? live.since;
       listeners.forEach((fn) => fn(c));

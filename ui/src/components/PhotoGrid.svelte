@@ -24,6 +24,9 @@
   import { badge } from '../lib/format';
   import { extend, selection, selectAll, toggle } from '../lib/selection.svelte';
   import { setRowHeight, ui } from '../lib/ui.svelte';
+  import { annotate, labelColor, labelName } from '../lib/organise.svelte';
+  import { feature } from '../lib/session.svelte';
+  import { ic } from '../lib/icons';
 
   let {
     groups,
@@ -34,6 +37,7 @@
     scrubber = true,
     headers = true,
     busy = false,
+    onreorder,
   }: {
     groups: GridGroup[];
     onneed?: (key: string) => void;
@@ -43,6 +47,8 @@
     scrubber?: boolean;
     headers?: boolean;
     busy?: boolean;
+    /** Custom order (an album): dragging photos onto another moves them before it, or after it on its right half. */
+    onreorder?: (ids: string[], before: string | null) => void;
   } = $props();
 
   let scroller: HTMLDivElement | undefined = $state();
@@ -169,6 +175,7 @@
   }
 
   const selecting = $derived(selection.size > 0);
+  const canAnnotate = $derived(feature('annotations'));
 
   function cellClick(ev: MouseEvent, e: Entry) {
     if (ev.shiftKey) {
@@ -228,6 +235,37 @@
     remember();
   }
 
+  // ---- drag to reorder ----
+  let dragIds: string[] = [];
+  let dropAt = $state<{ id: string; after: boolean } | null>(null);
+  function dragstart(ev: DragEvent, e: Entry) {
+    if (!onreorder) return;
+    dragIds = selection.has(e.id) ? order.filter((x) => selection.has(x.id)).map((x) => x.id) : [e.id];
+    ev.dataTransfer?.setData('application/x-wirephoto-ids', dragIds.join(','));
+    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+  }
+  function dragover(ev: DragEvent, e: Entry) {
+    if (!onreorder || !dragIds.length || dragIds.includes(e.id)) return;
+    ev.preventDefault();
+    const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+    dropAt = { id: e.id, after: ev.clientX > r.left + r.width / 2 };
+  }
+  function drop(ev: DragEvent) {
+    if (!onreorder || !dropAt || !dragIds.length) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const i = order.findIndex((x) => x.id === dropAt!.id);
+    let before: string | null = dropAt.after ? (order.slice(i + 1).find((x) => !dragIds.includes(x.id))?.id ?? null) : dropAt.id;
+    const ids = dragIds;
+    dropAt = null;
+    dragIds = [];
+    onreorder(ids, before);
+  }
+  function dragend() {
+    dropAt = null;
+    dragIds = [];
+  }
+
   function loaded(ev: Event) {
     (ev.currentTarget as HTMLImageElement).classList.add('in');
   }
@@ -254,13 +292,33 @@
               {@const sel = selection.has(e.id)}
               {@const url = previewUrl(e, previewSize(box.w, box.h, dpr, GRID_SIZES))}
               {@const tag = badge(e.kind, e.name, e.media?.duration)}
-              <div class="cell" class:sel data-id={e.id} style:left="{box.x}px" style:top="{b.top + box.y}px" style:width="{box.w}px" style:height="{box.h}px" style:background-color={sel ? undefined : e.media?.color}>
+              {@const a = e.annotations}
+              <div class="cell" class:sel class:dropl={dropAt?.id === e.id && !dropAt.after} class:dropr={dropAt?.id === e.id && dropAt.after} data-id={e.id} draggable={onreorder ? 'true' : undefined} ondragstart={(ev) => dragstart(ev, e)} ondragover={(ev) => dragover(ev, e)} ondrop={drop} ondragend={dragend} role="listitem" style:left="{box.x}px" style:top="{b.top + box.y}px" style:width="{box.w}px" style:height="{box.h}px" style:background-color={sel ? undefined : e.media?.color}>
                 <div class="ph">
                   {#if url}<img src={url} alt="" decoding="async" loading="lazy" draggable="false" onload={loaded} />{/if}
                 </div>
                 <button class="open" type="button" aria-label={e.name} aria-pressed={selecting ? sel : undefined} onclick={(ev) => cellClick(ev, e)} onkeydown={(ev) => cellKey(ev, e)}></button>
                 <button class="chk" type="button" tabindex="-1" aria-label={(sel ? 'Unselect ' : 'Select ') + e.name} onclick={(ev) => chkClick(ev, e)}><Icon name="check" size={12} stroke={3} /></button>
-                {#if tag}<div class="cmeta"><span class="pill">{tag}</span></div>{/if}
+                {#if canAnnotate}
+                  {@const fav = !!e.annotations?.favourite}
+                  <button class="heart" class:on={fav} type="button" tabindex="-1" aria-label={fav ? 'Remove from favourites' : 'Favourite'} onclick={(ev) => { ev.stopPropagation(); void annotate([e], { favourite: !fav }, { quiet: true }); }}>
+                    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path class="du" d={ic.heart} style:fill-opacity={fav ? 1 : undefined} /><path d={ic.heart} /></svg>
+                  </button>
+                {/if}
+                {#if tag || a?.rating || a?.label || a?.flag || e.albums || e.item?.caption}
+                  <div class="cmeta">
+                    {#if tag}<span class="pill">{tag}</span>{/if}
+                    {#if a?.flag === 1}<span class="flag" title="Picked"><svg viewBox="0 0 24 24" aria-label="Picked" role="img"><path d={ic.flag} /></svg></span>{/if}
+                    {#if a?.flag === -1}<span class="flag rej" title="Rejected"><svg viewBox="0 0 24 24" aria-label="Rejected" role="img"><path d={ic.flag} /><path d="M8.5 6.5l3.5 3M12 6.5l-3.5 3" /></svg></span>{/if}
+                    {#if e.albums && box.w >= 90}<span class="pill alb" title="In {e.albums} {e.albums === 1 ? 'album' : 'albums'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={ic.albums} /></svg>{e.albums}</span>{/if}
+                    {#if e.item?.caption && box.w >= 120}<span class="cap ell" title={e.item.caption}>{e.item.caption}</span>{/if}
+                    <span class="grow"></span>
+                    {#if a?.label}<span class="ldot" style:background={labelColor(a.label)} title={labelName(a.label)}></span>{/if}
+                    {#if a?.rating}
+                      <span class="stars" aria-label="{a.rating} stars" role="img">{#each { length: a.rating } as _, k (k)}<svg viewBox="0 0 24 24" aria-hidden="true"><path d={ic.star} /></svg>{/each}</span>
+                    {/if}
+                  </div>
+                {/if}
               </div>
             {/if}
           {/each}
@@ -277,6 +335,102 @@
 </div>
 
 <style>
+  .cell.dropl,
+  .cell.dropr {
+    overflow: visible;
+    contain: none;
+  }
+  .cell.dropl::after,
+  .cell.dropr::after {
+    content: '';
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--accent);
+    z-index: 4;
+  }
+  .cell.dropl::after {
+    left: -4px;
+  }
+  .cell.dropr::after {
+    right: -4px;
+  }
+  .heart {
+    position: absolute;
+    right: 6px;
+    top: 6px;
+    z-index: 3;
+    width: 24px;
+    height: 24px;
+    border: 0;
+    background: none;
+    color: #fff;
+    opacity: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+    transition: opacity var(--fast);
+  }
+  :global(.cell:hover) .heart,
+  .heart.on {
+    opacity: 1;
+  }
+  .heart.on {
+    color: #ff6b8a;
+  }
+  .cmeta .stars {
+    display: flex;
+    gap: 1px;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+  }
+  .cmeta .stars svg {
+    width: 11px;
+    height: 11px;
+    fill: #f5f5f7;
+  }
+  .ldot {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.4);
+    flex: none;
+  }
+  .flag {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #f5f5f7;
+  }
+  .flag.rej {
+    color: var(--danger-text);
+  }
+  .flag svg,
+  .alb svg {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .alb {
+    gap: 3px;
+  }
+  .cap {
+    font-size: 10.5px;
+    color: #f5f5f7;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+    min-width: 0;
+  }
   .dayph {
     position: absolute;
     left: 16px;

@@ -7,7 +7,8 @@ The single-page app the server embeds and serves at `/` (see `crates/wirephoto/s
 
 ```sh
 npm ci
-npm run build      # dist/index.html and dist/assets/* (hashed); prints the first screen's gzipped JS
+npm run build      # dist/index.html and dist/assets/* (hashed); prints each first screen's gzipped JS and fails
+                   # over the budgets: the app 150 KB, the guest page 40 KB
 ```
 
 `dist/.gitkeep` stays: the build empties `dist/` itself (`scripts/clean.mjs`) instead of Vite's `emptyOutDir`.
@@ -36,12 +37,17 @@ npm test           # Vitest: the justified layout (checked against lith's), acce
 |---|---|
 | `src/styles/tokens.css` | lith's tokens (colours, radii, motion, z-index); accents are set on `<html>` by `lib/accent.ts` |
 | `src/styles/app.css` | the shared components: toolbar, rail, panel, bands, buttons, segmented controls, toggles, modals, toasts, grid, scrubber, drawer, phone layout |
+| `src/main.ts` | Picks one of two apps: the guest page at `/s/<token>` (`src/guest/`, its own small chunk) or the signed-in app (`src/app.ts`) |
 | `src/lib/api.ts` | the API client: same origin, the session cookie, `X-Wirephoto: 1` on every write, problem+json errors |
 | `src/lib/layout.ts` | lith's justified rows (`gallery-layout.js`), the height estimate for days not loaded yet |
 | `src/lib/timeline.svelte.ts` | the timeline's days: from `GET /v1/timeline` when the server has it, else listed newest first |
 | `src/lib/upload/engine.ts` | uploads as lith does them: SHA-256 in a worker, duplicates by `/v1/batch`, tus with resume, three lanes |
 | `src/lib/router.svelte.ts` | the History API router; `router.page` is the screen under the viewer |
-| `src/pages/` | Photos, Folders, Viewer, Trash, Overview, Activity, Settings (Account, Libraries, Keys, Users), Setup, Login |
+| `src/lib/organise.svelte.ts` | Ratings, flags, labels, keywords and favourites on a selection, with Undo; the culling keys |
+| `src/lib/changes.svelte.ts` | The changes stream (`coalesce`, `topics=entries,collections,annotations`) |
+| `src/components/` | The shell, the grid, the selection bar, the album picker, the share dialog, the upload dialog and drawer |
+| `src/pages/` | Photos, Folders, Viewer, Albums and one album, Search, Keywords, Duplicates, Shared, Trash, Overview, Activity, Settings (Account, Libraries, Keys, Users, server settings), Setup, Login, Invite |
+| `src/guest/` | The guest gallery for share links: justified grid, viewer, password, Download all |
 
 Inter is bundled (`@fontsource-variable/inter`); nothing is loaded from elsewhere, and nothing needs `eval` or inline
 scripts, so the server's CSP (`default-src 'self'`) holds.

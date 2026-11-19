@@ -1,6 +1,7 @@
 <script lang="ts">
   // Settings › Keys (1.12.2): how apps reach this server. Admins see every key (/v1/admin/keys), members their own
   // (/v1/keys). A key is made from a preset, shown once with a connection link and its QR code, and revoked here.
+  import { untrack } from 'svelte';
   import Icon from '../../components/Icon.svelte';
   import Modal from '../../components/Modal.svelte';
   import type { IconName } from '../../lib/icons';
@@ -9,6 +10,9 @@
   import { router, setQuery } from '../../lib/router.svelte';
   import { isAdmin, libraryById, session } from '../../lib/session.svelte';
   import { fail, toast } from '../../lib/toast.svelte';
+  import { qrPath as makeQr } from '../../lib/qr';
+  import FolderPicker from '../../components/FolderPicker.svelte';
+  import type { Entry } from '../../lib/api';
 
   const admin = isAdmin();
   let keys = $state<Key[] | null>(null);
@@ -47,7 +51,7 @@
     { id: 'lithmakase', name: 'lithmakase', sub: 'Desktop editor · ratings, flags, labels too', icon: 'monitor', keyName: 'lithmakase', origin: '', can: 'annotate', folders: false, foldersHint: 'Keep off for now: lithmakase can delete a single photo, which in an album would trash the original.' },
     { id: 'script', name: 'Script, read-only', sub: 'curl, backups, indexing elsewhere', icon: 'code', keyName: 'Backup script', origin: '', can: 'read', folders: false, foldersHint: 'Scripts see albums as folders under Albums.' },
     { id: 'frame', name: 'Photo frame', sub: 'Previews of what it is given', icon: 'frame', keyName: 'Living room frame', origin: '', can: 'read', folders: false, foldersHint: 'A frame key will see only its albums once albums are here.' },
-    { id: 'phone', name: 'Phone uploader', sub: 'Uploads into one library', icon: 'phone', keyName: 'Phone', origin: '', can: 'upload', folders: false, foldersHint: 'Uploads go to one folder; albums do not apply.', oneLibrary: true },
+    { id: 'phone', name: 'Phone uploader', sub: 'Uploads into one folder, reads nothing', icon: 'phone', keyName: 'Phone', origin: '', can: 'upload', folders: false, foldersHint: 'Uploads go to one folder; albums do not apply.' },
     { id: 'monitor', name: 'Monitoring', sub: 'Status and metrics for Home Assistant', icon: 'pulse', keyName: 'Monitoring', origin: '', can: 'monitor', folders: false, foldersHint: 'Not used by monitoring.', adminOnly: true },
   ];
   const presets = PRESETS.filter((p) => admin || !p.adminOnly);
@@ -66,12 +70,12 @@
     { id: 365, label: 'A year' },
   ];
 
-  let form = $state<null | { preset: Preset; name: string; origin: string; can: Can; libs: string; expires: number; folders: boolean; busy: boolean; error: string }>(null);
+  let form = $state<null | { preset: Preset; name: string; origin: string; can: Can; libs: string; expires: number; folders: boolean; busy: boolean; error: string; folder: Entry | null }>(null);
   let made = $state<null | { key: Key; token: string; preset: Preset }>(null);
   let revoking = $state<Key | null>(null);
 
   function start(p: Preset) {
-    form = { preset: p, name: uniqueName(p.keyName), origin: p.origin, can: p.can, libs: p.oneLibrary ? session.libraries.find((l) => !l.readOnly)?.id || '' : '', expires: 0, folders: p.folders, busy: false, error: '' };
+    form = { preset: p, name: uniqueName(p.keyName), origin: p.origin, can: p.can, libs: p.oneLibrary ? session.libraries.find((l) => !l.readOnly)?.id || '' : '', expires: 0, folders: p.folders, busy: false, error: '', folder: null };
   }
 
   function uniqueName(base: string) {
@@ -81,22 +85,29 @@
   }
 
   // ?new=lith opens the dialog on that preset (the command palette's "Create key for lith").
+  let asked = false;
   $effect(() => {
-    const want = router.route.query.get('new');
-    if (want && keys) {
+    const k = keys;
+    if (!k || asked) return;
+    asked = true;
+    untrack(() => {
+      const want = router.route.query.get('new');
+      if (!want) return;
       const p = presets.find((x) => x.id === want);
       if (p) start(p);
-      setQuery({ new: null });
-    }
+      setTimeout(() => setQuery({ new: null }), 0);
+    });
   });
 
   function body(): NewKey {
     const f = form!;
+    if (f.can === 'upload') {
+      return { name: f.name.trim(), uploadTo: f.folder?.id, ...(f.expires ? { expires: Math.floor(Date.now() / 1000) + f.expires * 86400 } : {}) };
+    }
     const scopes: string[] = [];
     let scope: 'read' | 'write' = 'read';
-    if (f.can === 'write' || f.can === 'annotate' || f.can === 'upload') scope = 'write';
+    if (f.can === 'write' || f.can === 'annotate') scope = 'write';
     if (f.can === 'annotate') scopes.push('annotate');
-    if (f.can === 'upload') scopes.push('upload');
     if (f.can === 'monitor') scopes.push('admin:read');
     return {
       name: f.name.trim(),
@@ -115,7 +126,9 @@
     form.busy = true;
     form.error = '';
     try {
-      const r = await api.createKey(admin, body());
+      if (form.can === 'upload' && !form.folder) throw new Error('Choose the folder it uploads into.');
+      // Upload-only keys are made at /v1/keys, by the person whose folder it is.
+      const r = await api.createKey(form.can === 'upload' ? false : admin, body());
       made = { ...r, preset: form.preset };
       form = null;
       void load();
@@ -138,7 +151,19 @@
     }
   }
 
+  // The folders upload-only keys go into, by name.
+  let folderNames = $state<Record<string, string>>({});
+  $effect(() => {
+    for (const k of keys || []) {
+      const f = k.uploadTo;
+      if (!f || folderNames[f]) continue;
+      folderNames[f] = '…';
+      api.entry(f).then((e) => (folderNames[f] = (libraryById(e.library)?.name || '') + e.path.replace(/\//g, ' › ')), () => (folderNames[f] = 'a folder that is gone'));
+    }
+  });
+
   function what(k: Key): string {
+    if (k.uploadTo) return 'Upload only · into ' + (folderNames[k.uploadTo] || 'a folder') + ' · reads nothing';
     const can = k.scopes.includes('admin:read') || k.scopes.includes('admin') ? (k.scopes.includes('admin') ? 'Admin' : 'Server status') : k.scope === 'write' ? (k.scopes.includes('annotate') ? 'Write and annotate' : k.scopes.includes('upload') ? 'Upload' : 'Write') : 'Read';
     const libs = k.libraries?.length ? k.libraries.map((id) => libraryById(id)?.name || id).join(', ') : 'all libraries';
     return can + ' · ' + libs + (k.origin ? ' · from ' + k.origin : '') + (k.albumFolders ? ' · albums as folders' : '');
@@ -154,24 +179,9 @@
     const text = link;
     qrPath = '';
     if (!text) return;
-    void import('qrcode-generator').then(({ default: qrcode }) => {
-      const q = qrcode(0, 'M');
-      q.addData(text);
-      q.make();
-      const c = q.getModuleCount();
-      let d = '';
-      for (let r = 0; r < c; r++) {
-        for (let x = 0; x < c; x++) {
-          if (!q.isDark(r, x)) continue;
-          // runs of dark modules in a row as one rectangle
-          let w = 1;
-          while (x + w < c && q.isDark(r, x + w)) w++;
-          d += 'M' + x + ' ' + r + 'h' + w + 'v1h-' + w + 'z';
-          x += w - 1;
-        }
-      }
-      qrSize = c;
-      qrPath = d;
+    void makeQr(text).then((q) => {
+      qrSize = q.size;
+      qrPath = q.d;
     });
   });
 
@@ -236,22 +246,30 @@
       </div>
       <div class="kgrid">
         <div class="field"><label for="kn">Name</label><input id="kn" class="inp" type="text" bind:value={form.name} required maxlength="64" /></div>
-        <div class="field"><label for="ko">Browser origin</label><input id="ko" class="inp" type="text" bind:value={form.origin} placeholder="None: scripts and desktop apps" autocomplete="off" spellcheck="false" /></div>
+        {#if form.can !== 'upload'}<div class="field"><label for="ko">Browser origin</label><input id="ko" class="inp" type="text" bind:value={form.origin} placeholder="None: scripts and desktop apps" autocomplete="off" spellcheck="false" /></div>{/if}
         <div class="field"><label for="ks">Can</label><select id="ks" class="sel-f tall" bind:value={form.can}>{#each CAN as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select></div>
-        <div class="field"><label for="kl">Sees</label><select id="kl" class="sel-f tall" bind:value={form.libs} disabled={form.can === 'monitor'}>
-          <option value="">{form.can === 'monitor' ? 'The server' : 'All libraries you may use'}</option>
-          {#each session.libraries as l (l.id)}<option value={l.id}>{l.name} only</option>{/each}
-        </select></div>
+        {#if form.can !== 'upload'}
+          <div class="field"><label for="kl">Sees</label><select id="kl" class="sel-f tall" bind:value={form.libs} disabled={form.can === 'monitor'}>
+            <option value="">{form.can === 'monitor' ? 'The server' : 'All libraries you may use'}</option>
+            {#each session.libraries as l (l.id)}<option value={l.id}>{l.name} only</option>{/each}
+          </select></div>
+        {/if}
       </div>
+      {#if form.can === 'upload'}
+        <span class="flabel">Uploads into</span>
+        <FolderPicker bind:value={form.folder} />
+        <p class="hint" style="margin: 0; font-size: 11.5px">The key can put files into this folder and do nothing else: it lists nothing and reads nothing, not even what it uploaded.</p>
+      {/if}
       <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
         <span class="flabel">Expires</span>
         <div class="seg" role="group" aria-label="Expires">{#each EXPIRES as x (x.id)}<button class:on={form.expires === x.id} type="button" onclick={() => (form!.expires = x.id)}>{x.label}</button>{/each}</div>
       </div>
+      {#if form.can !== 'upload'}
       <div class="srow card" style="padding: 10px 12px">
         <div><div class="lbl" style="font-size: 12.5px">Show albums as folders</div><div class="hint" style="font-size: 11.5px">{form.preset.foldersHint}</div></div>
         <button class="tog" class:on={form.folders} type="button" role="switch" aria-label="Show albums as folders" aria-checked={form.folders} onclick={() => (form!.folders = !form!.folders)}></button>
       </div>
-      {#if form.can === 'upload'}<div class="note"><Icon name="alert" /><span>Until the server limits keys to uploading, an upload key can also read, rename and trash in the library it sees: choose one library for it.</span></div>{/if}
+      {/if}
       {#if form.error}<div class="note err"><Icon name="alert" /><span>{form.error}</span></div>{/if}
       <div class="mfoot"><button class="btn" type="button" onclick={() => (form = null)}>Cancel</button><button class="btn pri" type="submit" disabled={form.busy || !form.name.trim()}>{form.busy ? 'Creating…' : 'Create key'}</button></div>
     </form>

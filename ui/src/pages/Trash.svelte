@@ -3,7 +3,10 @@
   // Restore puts it back where it was (a taken name gets the next free one). Nothing here deletes for good.
   import { untrack } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { api, previewUrl, type Entry, type Library } from '../lib/api';
+  import { api, previewUrl, type Collection, type Entry, type Library } from '../lib/api';
+  import { feature } from '../lib/session.svelte';
+  import { navigate } from '../lib/router.svelte';
+  import { fail, toast } from '../lib/toast.svelte';
   import { bytes, fullDate, n, plural } from '../lib/format';
   import { restore } from '../lib/actions';
   import { session } from '../lib/session.svelte';
@@ -40,6 +43,19 @@
 
   let busy = $state<Set<string>>(new Set());
 
+  // The album trash (1.5): deleted albums, sets and smart albums, kept 30 days; their photos were never touched.
+  let albums = $state<Collection[] | null>(null);
+  if (feature('collections')) api.collections({ trashed: true }).then((r) => (albums = r.items), () => (albums = []));
+  async function bring(c: Collection) {
+    try {
+      await api.updateCollection(c.id, { trashed: false });
+      albums = (albums || []).filter((x) => x.id !== c.id);
+      toast({ title: 'Restored “' + c.name + '”', message: plural(c.count, 'photo') + ', as it was.', action: { label: 'Open', run: () => navigate(c.kind === 'set' ? '/albums?set=' + c.id : '/albums/' + c.id) } });
+    } catch (e) {
+      fail('Could not restore the album', e);
+    }
+  }
+
   async function put(l: Library, items: Entry[]) {
     busy = new Set([...busy, ...items.map((e) => e.id)]);
     const back = await restore(items);
@@ -57,7 +73,27 @@
       <h1 class="h1">Trash</h1>
       <p class="lead" style="margin: 0">Deleted files and folders, until the server removes them. Restoring puts them back where they were; nothing in wirephoto deletes for good.</p>
     </div>
-    {#each session.libraries as l (l.id)}
+    {#if albums && albums.length}
+      <section class="box" id="albums">
+        <h2><Icon name="albums" size={14} />Albums<span class="t3 num" style="font-weight: 600; letter-spacing: 0; text-transform: none">· {plural(albums.length, 'album')}</span></h2>
+        <p class="hint" style="margin: -4px 0 8px">Deleted albums are kept 30 days; their photos stay where they are.</p>
+        <div class="tbl-box">
+          <table class="tbl">
+            <tbody>
+              {#each albums as c (c.id)}
+                <tr>
+                  <td style="width: 44px">{#if c.cover?.preview}<img class="tthumb" src={c.cover.preview.replace('{size}', '160')} alt="" />{:else}<span class="tthumb ticon"><Icon name={c.kind === 'set' ? 'folder' : 'albums'} size={14} /></span>{/if}</td>
+                  <td>{c.name}<span class="t3" style="font-size: 11px; display: block">{c.kind === 'set' ? 'Set' : c.kind === 'smart' ? 'Smart album' : plural(c.count, 'photo')}</span></td>
+                  <td class="t2 hide-s">{c.trashed ? 'Deleted ' + fullDate(c.trashed) : ''}</td>
+                  <td class="r"><button class="btn sm" type="button" onclick={() => bring(c)}><Icon name="restore" size={14} />Restore</button></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {/if}
+    {#each session.libraries.filter((x) => !x.virtual) as l (l.id)}
       {@const v = lists[l.id]}
       <section class="box">
         <h2>

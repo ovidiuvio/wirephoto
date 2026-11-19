@@ -6,14 +6,27 @@
   import Avatar from './Avatar.svelte';
   import type { Entry, Library } from '../lib/api';
   import { router } from '../lib/router.svelte';
-  import { isMine, session } from '../lib/session.svelte';
+  import { feature, isMine, session } from '../lib/session.svelte';
+  import { api, type Collection } from '../lib/api';
+  import { compact } from '../lib/format';
+  import { onCollection } from '../lib/changes.svelte';
   import { children, open, toggleOpen, wireTree } from '../lib/tree.svelte';
 
   let { mode }: { mode: 'photos' | 'folders' } = $props();
   wireTree();
 
-  const mine = $derived(session.libraries.filter(isMine));
-  const others = $derived(session.libraries.filter((l) => !isMine(l)));
+  const mine = $derived(session.libraries.filter((l) => !l.virtual && isMine(l)));
+  const others = $derived(session.libraries.filter((l) => !l.virtual && !isMine(l)));
+
+  // The albums, newest used first (the first few; all of them on the Albums page).
+  let albums = $state<Collection[] | null>(null);
+  const loadAlbums = () => api.collections().then((r) => (albums = r.items.filter((c) => c.kind !== 'set').sort((a, b) => (a.updated < b.updated ? 1 : -1))), () => (albums = []));
+  if (feature('collections')) void loadAlbums();
+  let again = 0;
+  $effect(() => onCollection(() => {
+    clearTimeout(again);
+    again = window.setTimeout(loadAlbums, 500);
+  }));
 
   const scope = $derived(router.page.query.get('scope') || '');
   const selected = $derived(
@@ -77,6 +90,7 @@
     <div class="sec-b">{#each mine as l (l.id)}{@render lib(l)}{/each}</div>
   </section>
 {/if}
+{#if others.length || !mine.length}
 <section class="sec">
   <div class="sec-h"><Icon name="server" size={14} /><span class="ttl">{mine.length ? 'Shared' : 'Libraries'}</span></div>
   <div class="sec-b">
@@ -84,3 +98,28 @@
     {#if !others.length}<div class="row"><span class="t3">None</span></div>{/if}
   </div>
 </section>
+{/if}
+{#if albums && albums.length}
+  <section class="sec">
+    <div class="sec-h"><Icon name="albums" size={14} /><span class="ttl">Albums</span><a class="act" href="/albums" aria-label="All albums"><Icon name="chevR" size={12} /></a></div>
+    <div class="sec-b">
+      {#each albums.slice(0, 8) as c (c.id)}
+        <a class="row" href="/albums/{c.id}"><span class="chev"></span><Icon name={c.kind === 'smart' ? 'smart' : 'albums'} /><span class="ell">{c.name}</span>{#if c.shared}<span title="Shared" style="color: var(--accent); display: flex"><Icon name="link" size={12} /></span>{/if}{#if !c.mine}<span title="Shared with you by {c.owner.name}"><Avatar name={c.owner.name} size={16} /></span>{/if}<span class="cnt">{compact(c.count)}</span></a>
+      {/each}
+    </div>
+  </section>
+{/if}
+{#if feature('annotations') || feature('search')}
+  <section class="sec">
+    <div class="sec-h"><Icon name="grid" size={14} /><span class="ttl">Browse</span></div>
+    <div class="sec-b">
+      {#if feature('annotations')}
+        <a class="row" href="/photos?favourite=true"><span class="chev"></span><Icon name="heart" /><span class="ell">Favourites</span></a>
+        <a class="row" href="/keywords"><span class="chev"></span><Icon name="tag" /><span class="ell">Keywords</span></a>
+        <a class="row" href="/photos?flag=pick"><span class="chev"></span><Icon name="flag" /><span class="ell">Picked</span></a>
+      {/if}
+      {#if feature('search')}<a class="row" href="/search?q={encodeURIComponent('noalbum:yes')}"><span class="chev"></span><Icon name="info" /><span class="ell">In no album</span></a>{/if}
+      <a class="row" href="/duplicates"><span class="chev"></span><Icon name="dup" /><span class="ell">Duplicates</span></a>
+    </div>
+  </section>
+{/if}
