@@ -1,0 +1,72 @@
+/* wirephoto's tokens: lith's values (lith/style/_variables.scss, _theme.scss, src/ui/accent.js), docs/proposal-ui.md 2.2.
+   The accent tokens are Sage here so the first paint is right; lib/accent.ts overwrites them on <html>. */
+
+:root {
+  --bg-primary: #111113;
+  --bg-chrome: #121214;
+  --bg-secondary: #1c1c1e;
+  --bg-tertiary: #2c2c2e;
+  --bg-elevated: #3a3a3c;
+  --surface-hover: rgba(255, 255, 255, .06);
+  --surface-active: rgba(255, 255, 255, .03);
+  --band: rgba(255, 255, 255, .04);
+  --band-open: rgba(255, 255, 255, .015);
+  --text-1: #f5f5f7;
+  --text-2: #98989d;
+  --text-3: #636366;
+  --border: rgba(255, 255, 255, .08);
+  --ok: #30d158;
+  --warn: #ffb340;
+  --error: #ff453a;
+  --danger-text: #ff8a84;
+
+  --accent-rgb: 96, 186, 168;
+  --accent-hover-rgb: 131, 201, 187;
+  --accent-deep: #417e72;
+  --on-accent: #0c1614;
+  --slider-track: #303637;
+  --accent: rgb(var(--accent-rgb));
+  --accent-hover: rgb(var(--accent-hover-rgb));
+
+  --gutter: 16px;
+  --inset: 12px;
+
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 10px;
+  --r-xl: 16px;
+  --r-band: 8px;
+
+  --font: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --ease: cubic-bezier(.25, .1, .25, 1);
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --fast: .15s var(--ease);
+  --medium: .25s var(--ease);
+  --slow: .4s var(--ease);
+
+  --focus: 0 0 0 3px rgba(var(--accent-rgb), .35);
+  --shadow-toolbar: 0 4px 30px rgba(0, 0, 0, .2);
+  --shadow-modal: 0 24px 80px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .05);
+  --shadow-menu: 0 10px 30px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3);
+
+  --z-rail: 10;
+  --z-overlay: 20;
+  --z-drop: 50;
+  --z-toolbar: 100;
+  --z-modal: 500;
+  --z-menu: 1000;
+  --z-dropdown: 9000;
+  --z-toast: 99999;
+
+  --toolbar-h: 44px;
+  --rail-w: 48px;
+  --panel-w: 360px;
+  --bottom-h: 44px;
+  --tabbar-h: 56px;
+}
+
+@media (max-width: 767px) {
+  :root { --gutter: 8px; }
+}
