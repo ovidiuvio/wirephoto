@@ -64,11 +64,13 @@ struct Upload {
     /// Once stored: the entry, and whether it was new (`false`: the folder had these bytes already).
     entry: Option<String>,
     created_entry: bool,
+    /// The album it joins once stored.
+    collection: Option<String>,
 }
 
 fn upload(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Upload>> {
     c.query_row(
-        "SELECT id, key, library, parent, name, length, sha256, received, expires, entry, created_entry
+        "SELECT id, key, library, parent, name, length, sha256, received, expires, entry, created_entry, collection
          FROM tus WHERE id = ?",
         [id],
         |r| {
@@ -84,6 +86,7 @@ fn upload(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Upload>
                 expires: r.get(8)?,
                 entry: r.get(9)?,
                 created_entry: r.get::<_, Option<i64>>(10)?.unwrap_or(0) != 0,
+                collection: r.get(11)?,
             })
         },
     )
@@ -356,8 +359,17 @@ async fn finish(
         started,
     )
     .await?;
-    let (a, id, eid) = (app.clone(), u.id.clone(), entry.id.clone());
+    let (a, id, eid, col, k) = (
+        app.clone(),
+        u.id.clone(),
+        entry.id.clone(),
+        u.collection.clone(),
+        key.clone(),
+    );
     blocking(move || {
+        if let Some(col) = &col {
+            crate::http::albumfolders::added(&a, &k, col, &eid);
+        }
         a.db.write(|t| {
             t.execute(
                 "UPDATE tus SET entry = ?, created_entry = ?, expires = ? WHERE id = ?",
@@ -485,8 +497,19 @@ pub async fn create(
         None
     };
     let (a, k) = (app.clone(), key.clone());
+    let album = meta.get("collection").cloned();
     let (u, lib) = blocking(move || {
-        let parent = a.db.read(|c| Ok(load(c, &k, &parent_id)))??;
+        // Into an album: its landing folder (an album shown as a folder, or `collection` in the metadata).
+        let (parent, album) = if crate::http::albumfolders::is_virtual(&parent_id) {
+            let (row, c) = crate::http::albumfolders::upload_parent(&a, &k, &parent_id)?;
+            (row, Some(c.id))
+        } else {
+            let row = a.db.read(|c| Ok(load(c, &k, &parent_id)))??;
+            if let Some(col) = &album {
+                crate::collections::editable(&a, &k, col)?;
+            }
+            (row, album)
+        };
         if parent.kind != Kind::Folder || parent.is_trashed() {
             return Err(ApiError::invalid("parent is not a folder"));
         }
@@ -511,12 +534,13 @@ pub async fn create(
             expires: now + TTL,
             entry: None,
             created_entry: false,
+            collection: album,
         };
         a.db.write(|t| {
             t.execute(
-                "INSERT INTO tus (id, key, library, parent, name, length, sha256, received, expires, created)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-                params![u.id, u.key, u.library, u.parent, u.name, u.length as i64, u.sha256, u.expires, now],
+                "INSERT INTO tus (id, key, library, parent, name, length, sha256, received, expires, created, collection)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                params![u.id, u.key, u.library, u.parent, u.name, u.length as i64, u.sha256, u.expires, now, u.collection],
             )?;
             Ok(())
         })?;
@@ -672,6 +696,10 @@ pub async fn outcome(
             .entry
             .ok_or_else(|| ApiError::not_found().detail("the upload is not finished"))?;
         let row = app.db.read(|c| Ok(load(c, &key, &eid)))??;
+        // A crash between storing and joining the album: joined now (adding is idempotent).
+        if let Some(col) = &u.collection {
+            crate::http::albumfolders::added(&app, &key, col, &row.id);
+        }
         let entry = app.db.read(|c| Ok(to_api(&app, c, &row, &key)?))?;
         let mut r =
             Json(serde_json::json!({"entry": entry, "created": u.created_entry})).into_response();

@@ -29,6 +29,12 @@ impl ApiError {
         self
     }
 
+    /// The same problem under a more specific `code` (`smart-collection`, `no-landing-folder`).
+    pub fn code(mut self, code: &'static str) -> ApiError {
+        self.code = code;
+        self
+    }
+
     pub fn invalid(d: impl Into<String>) -> ApiError {
         Self::new(
             StatusCode::BAD_REQUEST,
@@ -209,8 +215,25 @@ impl IntoResponse for ApiError {
     }
 }
 
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.status.as_u16(), self.code)?;
+        if let Some(d) = &self.detail {
+            write!(f, ": {d}")?;
+        }
+        Ok(())
+    }
+}
+
+/// So a problem can travel through code that returns `anyhow` (a database transaction) and come out as itself.
+impl std::error::Error for ApiError {}
+
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> ApiError {
+        let e = match e.downcast::<ApiError>() {
+            Ok(api) => return api,
+            Err(e) => e,
+        };
         if let Some(io) = e.downcast_ref::<std::io::Error>() {
             return io_error(io);
         }

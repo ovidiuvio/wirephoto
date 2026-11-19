@@ -1682,6 +1682,18 @@ pub async fn upkeep(app: Arc<App>) {
             })
             .await;
         }
+        if tick % 10 == 3 {
+            // Album items and annotations whose file's entry went away re-attach to the file seen again.
+            let a = app.clone();
+            let _ = tokio::task::spawn_blocking(move || match crate::collections::reattach(&a) {
+                Ok(n) if n > 0 => {
+                    tracing::info!(references = n, "re-attached album items and annotations")
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("re-attaching references: {e:#}"),
+            })
+            .await;
+        }
         if tick % 120 == 1 {
             let a = app.clone();
             let _ = tokio::task::spawn_blocking(move || {

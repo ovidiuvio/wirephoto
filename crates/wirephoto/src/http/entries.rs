@@ -77,6 +77,10 @@ pub fn to_api(
         trashed: row.is_trashed().then_some(true),
         urls,
         counts,
+        is_virtual: None,
+        annotations: None,
+        albums: None,
+        item: None,
     })
 }
 
@@ -105,11 +109,18 @@ pub async fn get_entry(
     State(app): State<Arc<App>>,
     Caller(key): Caller,
     Path(id): Path<String>,
+    Query(q): Query<IncludeQuery>,
 ) -> ApiResult<Response> {
     let a = app.clone();
     let e = tokio::task::spawn_blocking(move || -> ApiResult<Entry> {
-        a.db.read(|c| Ok(load(c, &key, &id).and_then(|row| Ok(to_api(&a, c, &row, &key)?))))
-            .map_err(ApiError::from)?
+        if crate::http::albumfolders::is_virtual(&id) {
+            return crate::http::albumfolders::get(&a, &key, &id);
+        }
+        let mut e =
+            a.db.read(|c| Ok(load(c, &key, &id).and_then(|row| Ok(to_api(&a, c, &row, &key)?))))
+                .map_err(ApiError::from)??;
+        decorate(&a, &key, std::slice::from_mut(&mut e), q.include.as_deref())?;
+        Ok(e)
     })
     .await??;
     Ok(entry_response(e))
@@ -136,6 +147,78 @@ pub struct ListQuery {
     sort: Option<String>,
     limit: Option<u32>,
     cursor: Option<String>,
+    /// `annotations`, `albums` (comma-separated): extra fields (docs/proposal.md, 6.3 and 6.13).
+    include: Option<String>,
+    /// The query language (6.6) and the annotation filters (6.3).
+    q: Option<String>,
+    rating: Option<String>,
+    flag: Option<String>,
+    label: Option<String>,
+    keyword: Option<String>,
+    favourite: Option<bool>,
+    /// Searches stop here and answer with what they have (6.6).
+    #[serde(skip)]
+    deadline: Option<std::time::Instant>,
+}
+
+impl ListQuery {
+    fn filters(&self) -> crate::search::Filters {
+        crate::search::Filters {
+            q: self.q.clone(),
+            rating: self.rating.clone(),
+            flag: self.flag.clone(),
+            label: self.label.clone(),
+            keyword: self.keyword.clone(),
+            favourite: self.favourite,
+        }
+    }
+}
+
+/// Adds what `include` asks for: `annotations`, `albums`.
+pub fn decorate(
+    app: &App,
+    p: &Principal,
+    entries: &mut [Entry],
+    include: Option<&str>,
+) -> ApiResult<()> {
+    let Some(inc) = include else { return Ok(()) };
+    let wants: Vec<&str> = inc
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    for w in &wants {
+        if !matches!(*w, "annotations" | "albums") {
+            return Err(ApiError::invalid(format!(
+                "include takes annotations, albums; not {w}"
+            )));
+        }
+    }
+    let ids: Vec<String> = entries
+        .iter()
+        .filter(|e| e.kind != Kind::Folder && e.is_virtual.is_none())
+        .map(|e| e.id.clone())
+        .collect();
+    if wants.contains(&"annotations") {
+        let mut a = crate::annotations::for_entries(app, p, &ids)?;
+        for e in entries.iter_mut() {
+            e.annotations = a.remove(&e.id);
+        }
+    }
+    if wants.contains(&"albums") {
+        let n = crate::collections::album_counts(app, p, &ids)?;
+        for e in entries.iter_mut() {
+            if e.kind != Kind::Folder {
+                e.albums = Some(n.get(&e.id).copied().unwrap_or(0));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct IncludeQuery {
+    include: Option<String>,
 }
 
 fn parse_time(s: &str) -> ApiResult<i64> {
@@ -157,7 +240,26 @@ pub async fn list_entries(
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Page<Entry>>> {
     let a = app.clone();
-    let page = tokio::task::spawn_blocking(move || list(&a, &key, q)).await??;
+    let page = tokio::task::spawn_blocking(move || {
+        if let Some(page) = crate::http::albumfolders::list(
+            &a,
+            &key,
+            &q.parent,
+            &q.library,
+            q.sha256.as_deref(),
+            q.size,
+            q.sort.as_deref(),
+            q.limit,
+            q.cursor.as_deref(),
+        )? {
+            return Ok(page);
+        }
+        let include = q.include.clone();
+        let mut page = list(&a, &key, q)?;
+        decorate(&a, &key, &mut page.items, include.as_deref())?;
+        Ok::<_, ApiError>(page)
+    })
+    .await??;
     Ok(Json(page))
 }
 
@@ -236,6 +338,30 @@ fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>>
             }
         }
     }
+    {
+        let readable = key.readable();
+        let f = q.filters().compile(app, key, &readable)?;
+        if f.trashed && !q.trashed.unwrap_or(false) {
+            // trashed:yes in q lists what is in the trash, as trashed=true does.
+            wh.extend(f.wh);
+            args.extend(f.args);
+            return list_rest(app, key, q, wh, args, true);
+        }
+        wh.extend(f.wh);
+        args.extend(f.args);
+    }
+    list_rest(app, key, q, wh, args, false)
+}
+
+fn list_rest(
+    app: &Arc<App>,
+    key: &Principal,
+    q: ListQuery,
+    mut wh: Vec<String>,
+    mut args: Vec<Value>,
+    in_trash: bool,
+) -> ApiResult<Page<Entry>> {
+    let limit = q.limit.unwrap_or(PAGE_DEFAULT);
     if let Some(day) = &q.taken_on {
         let ok = day.len() == 10 && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok();
         if !ok {
@@ -249,7 +375,9 @@ fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>>
     if q.path.is_some() && q.library.is_none() {
         return Err(ApiError::invalid("path needs library"));
     }
-    if q.trashed.unwrap_or(false) {
+    if in_trash {
+        // Anything in the trash the query matched.
+    } else if q.trashed.unwrap_or(false) {
         wh.push("e.trash_root = e.rowid".into());
     } else {
         wh.push("e.trashed_at IS NULL".into());
@@ -322,17 +450,39 @@ fn list(app: &Arc<App>, key: &Principal, q: ListQuery) -> ApiResult<Page<Entry>>
         wh.join(" AND "),
         limit + 1
     );
+    let deadline = q.deadline;
     app.db
         .read(|c| {
+            if let Some(d) = deadline {
+                c.progress_handler(10_000, Some(move || std::time::Instant::now() > d))?;
+            }
             let mut st = c.prepare(&sql)?;
-            let mut rows: Vec<(EntryRow, Value)> = st
-                .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-                    Ok((
-                        EntryRow::from_row(r)?,
-                        r.get::<_, Value>(db::ENTRY_COL_COUNT)?,
-                    ))
-                })?
-                .collect::<Result<_, _>>()?;
+            let mut rows: Vec<(EntryRow, Value)> = Vec::new();
+            let mut partial = false;
+            for r in st.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                Ok((
+                    EntryRow::from_row(r)?,
+                    r.get::<_, Value>(db::ENTRY_COL_COUNT)?,
+                ))
+            })? {
+                match r {
+                    Ok(row) => rows.push(row),
+                    Err(rusqlite::Error::SqliteFailure(e, _))
+                        if e.code == rusqlite::ErrorCode::OperationInterrupted =>
+                    {
+                        partial = true;
+                        break;
+                    }
+                    Err(e) => {
+                        let _ = c.progress_handler(0, None::<fn() -> bool>);
+                        return Err(e.into());
+                    }
+                }
+            }
+            if deadline.is_some() {
+                c.progress_handler(0, None::<fn() -> bool>)?;
+            }
+            PARTIAL.set(partial);
             if lookup {
                 rows.retain(|(r, _)| {
                     let Some(lib) = app.library(&r.library) else {
@@ -378,7 +528,53 @@ fn hash_candidates(app: &App, library: &str, size: u64) -> ApiResult<()> {
     Ok(())
 }
 
-fn encode_cursor(v: &Value, rowid: i64) -> String {
+thread_local! {
+    /// Whether the last listing on this thread stopped at its deadline (a search, 6.6).
+    static PARTIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchQuery {
+    q: String,
+    sort: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+    include: Option<String>,
+}
+
+/// How long a search may run before it answers with what it has.
+const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `GET /v1/search?q=…`: entries matching the query language across every library the caller may read, newest
+/// first; `partial: true` when it ran out of time (docs/proposal.md, 6.6).
+pub async fn search(
+    State(app): State<Arc<App>>,
+    Caller(key): Caller,
+    Query(s): Query<SearchQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let a = app.clone();
+    let v = tokio::task::spawn_blocking(move || -> ApiResult<serde_json::Value> {
+        let q = ListQuery {
+            all: Some(true),
+            q: Some(s.q),
+            sort: Some(s.sort.unwrap_or_else(|| "-taken".into())),
+            limit: s.limit,
+            cursor: s.cursor,
+            deadline: Some(std::time::Instant::now() + SEARCH_TIME),
+            ..Default::default()
+        };
+        PARTIAL.set(false);
+        let mut page = list(&a, &key, q)?;
+        let partial = PARTIAL.get();
+        decorate(&a, &key, &mut page.items, s.include.as_deref())?;
+        Ok(serde_json::json!({"items": page.items, "next": page.next, "partial": partial}))
+    })
+    .await??;
+    Ok(Json(v))
+}
+
+pub(crate) fn encode_cursor(v: &Value, rowid: i64) -> String {
     let jv = match v {
         Value::Integer(i) => serde_json::json!(i),
         Value::Text(s) => serde_json::json!(s),
@@ -388,7 +584,7 @@ fn encode_cursor(v: &Value, rowid: i64) -> String {
     util::b64url(serde_json::json!([jv, rowid]).to_string().as_bytes())
 }
 
-fn decode_cursor(s: &str) -> Option<(Value, i64)> {
+pub(crate) fn decode_cursor(s: &str) -> Option<(Value, i64)> {
     let v: serde_json::Value = serde_json::from_slice(&util::b64url_decode(s)?).ok()?;
     let arr = v.as_array()?;
     let rowid = arr.get(1)?.as_i64()?;

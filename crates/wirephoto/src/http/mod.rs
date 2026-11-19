@@ -2,12 +2,14 @@
 
 pub mod account;
 pub mod admin;
+pub mod albumfolders;
 pub mod auth;
 pub mod batch;
 pub mod bytes;
 pub mod changes;
 pub mod entries;
 pub mod error;
+pub mod organise;
 pub mod people;
 pub mod ui;
 pub mod views;
@@ -55,6 +57,10 @@ async fn server_info(State(app): State<Arc<App>>, MaybeCaller(p): MaybeCaller) -
             admin: app.config.admin.enabled,
             ui: app.config.ui.enabled,
             album_folders: p.as_ref().is_some_and(|p| p.album_folders()),
+            collections: true,
+            annotations: true,
+            timeline: true,
+            search: true,
             ..Default::default()
         }),
         user: p
@@ -100,6 +106,7 @@ pub fn library_json(
             .map(|a| a.as_str().to_string()),
         personal: meta.is_some_and(|m| m.personal),
         usage: crate::quota::usage_json(app, &lib.api_id),
+        is_virtual: false,
     }
 }
 
@@ -115,13 +122,15 @@ async fn libraries(State(app): State<Arc<App>>, Caller(p): Caller) -> Json<Vec<L
         .await
         .unwrap_or_default();
     let metas = app.lib_meta.read().clone();
-    Json(
-        app.libraries()
-            .iter()
-            .filter(|l| p.may_use(&l.api_id))
-            .map(|l| library_json(&app, l, Some(&p), &metas, &names))
-            .collect(),
-    )
+    let mut libs: Vec<Library> = app
+        .libraries()
+        .iter()
+        .filter(|l| p.may_use(&l.api_id))
+        .map(|l| library_json(&app, l, Some(&p), &metas, &names))
+        .collect();
+    // Albums as folders, for keys that opted in (docs/proposal.md, 6.4).
+    libs.extend(albumfolders::library(&app, &p));
+    Json(libs)
 }
 
 async fn library(
@@ -129,6 +138,11 @@ async fn library(
     Caller(p): Caller,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> ApiResult<Json<Library>> {
+    if id == albumfolders::LIBRARY
+        && let Some(l) = albumfolders::library(&app, &p)
+    {
+        return Ok(Json(l));
+    }
     let lib = app
         .library(&id)
         .filter(|l| p.may_use(&l.api_id))
@@ -442,6 +456,40 @@ pub fn router(app: Arc<App>) -> Router {
                 )
                 .route_layer(middleware::from_fn(crate::tus::resumable)),
         )
+        // Organising (docs/proposal.md, 6.2, 6.3, 6.6 and 6.13).
+        .route(
+            "/v1/collections",
+            get(organise::list).post(organise::create),
+        )
+        .route("/v1/collections/holding", post(organise::holding))
+        .route(
+            "/v1/collections/{id}",
+            get(organise::get)
+                .patch(organise::update)
+                .delete(organise::delete),
+        )
+        .route(
+            "/v1/collections/{id}/items",
+            get(organise::items)
+                .post(organise::add_items)
+                .patch(organise::patch_items)
+                .delete(organise::remove_items),
+        )
+        .route("/v1/entries/{id}/collections", get(organise::of_entry))
+        .route(
+            "/v1/entries/{id}/annotations",
+            axum::routing::patch(organise::annotate_one),
+        )
+        .route("/v1/annotations", post(organise::annotate_many))
+        .route("/v1/keywords", get(organise::keywords))
+        .route(
+            "/v1/keywords/{id}",
+            axum::routing::patch(organise::update_keyword),
+        )
+        .route("/v1/search", get(entries::search))
+        .route("/v1/search/suggest", get(organise::suggest))
+        .route("/v1/duplicates", get(organise::duplicates))
+        .route("/v1/duplicates/keep", post(organise::keep))
         .route("/v1/timeline", get(views::timeline))
         .route("/v1/uploads/target", post(views::upload_target))
         .route("/v1/batch", post(batch::post_batch))

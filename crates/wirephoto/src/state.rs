@@ -124,6 +124,76 @@ CREATE TABLE IF NOT EXISTS stored_by (
     sha256 BLOB
 );
 CREATE INDEX IF NOT EXISTS stored_by_user ON stored_by(user);
+
+-- Albums, smart albums and sets (docs/proposal.md, 4 and 6.2): references to files, never copies.
+CREATE TABLE IF NOT EXISTS collections (
+    id          TEXT PRIMARY KEY,           -- col_…
+    kind        TEXT NOT NULL,              -- album | smart | set
+    parent      TEXT,                       -- a set, or NULL at the top
+    owner       TEXT NOT NULL,              -- usr_…
+    name        TEXT NOT NULL,
+    description TEXT,
+    rules       TEXT,                       -- smart: the query
+    sort        TEXT NOT NULL DEFAULT 'taken', -- taken | -taken | name | custom
+    cover       TEXT,                       -- entry ID; NULL: the first item
+    cover_focus TEXT,
+    landing     TEXT,                       -- folder entry ID uploads into it land in
+    created     INTEGER NOT NULL,
+    updated     INTEGER NOT NULL,
+    trashed_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS collections_owner ON collections(owner);
+
+CREATE TABLE IF NOT EXISTS collection_items (
+    collection TEXT NOT NULL,
+    entry      TEXT NOT NULL,
+    size       INTEGER NOT NULL,            -- anchors for re-attaching: size and name, then SHA-256
+    name       TEXT NOT NULL,
+    sha256     BLOB,
+    position   REAL NOT NULL,               -- custom order; a move rewrites one row
+    caption    TEXT,
+    added_by   TEXT,
+    added_at   INTEGER NOT NULL,
+    PRIMARY KEY (collection, entry)
+);
+CREATE INDEX IF NOT EXISTS collection_items_entry ON collection_items(entry);
+
+-- Ratings, flags, labels, titles, captions: shared by everyone who sees the photo (docs/proposal.md, 6.3).
+CREATE TABLE IF NOT EXISTS annotations (
+    entry   TEXT PRIMARY KEY,
+    size    INTEGER NOT NULL,
+    name    TEXT NOT NULL,
+    sha256  BLOB,
+    rating  INTEGER NOT NULL DEFAULT 0,     -- 0..5; 0 is unrated
+    flag    INTEGER NOT NULL DEFAULT 0,     -- 1 pick, -1 reject, 0 none
+    label   TEXT,
+    title   TEXT,
+    caption TEXT,
+    times   TEXT NOT NULL DEFAULT '{}',     -- JSON: when each field last changed
+    etag    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS annotations_rating ON annotations(rating);
+
+CREATE TABLE IF NOT EXISTS keywords (
+    id     INTEGER PRIMARY KEY,
+    parent INTEGER,
+    name   TEXT NOT NULL,
+    UNIQUE (parent, name)
+);
+CREATE TABLE IF NOT EXISTS entry_keywords (
+    entry   TEXT NOT NULL,
+    keyword INTEGER NOT NULL,
+    PRIMARY KEY (entry, keyword)
+);
+CREATE INDEX IF NOT EXISTS entry_keywords_keyword ON entry_keywords(keyword);
+
+CREATE TABLE IF NOT EXISTS favourites (
+    user  TEXT NOT NULL,
+    entry TEXT NOT NULL,
+    added INTEGER NOT NULL,
+    PRIMARY KEY (user, entry)
+);
+CREATE INDEX IF NOT EXISTS favourites_entry ON favourites(entry);
 "#;
 
 /// Opens `state.db` in the data folder, taking over the secret and keys from `index.db` on the first open.

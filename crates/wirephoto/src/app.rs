@@ -181,6 +181,8 @@ pub struct App {
     pub status_cache: parking_lot::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
     /// `/v1/timeline`'s grouped counts, per scope.
     pub timeline_cache: crate::http::views::TimelineCache,
+    /// Smart albums' counts (collections.rs).
+    pub collection_counts: crate::collections::CountCache,
     /// Library usage for quotas and the UI.
     pub usage_cache: crate::quota::UsageCache,
     /// Every library served, in the order added: only ever added to, so a library keeps one `Library` (and one

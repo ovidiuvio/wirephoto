@@ -128,6 +128,13 @@ pub struct Library {
     pub personal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// `lib_collections`: albums shown as folders, for keys that opted in (6.4).
+    #[serde(
+        default,
+        rename = "virtual",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_virtual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,6 +216,18 @@ pub struct Entry {
     pub urls: Option<Urls>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counts: Option<Counts>,
+    /// A virtual folder: an album, set or smart album shown as a folder (docs/proposal.md, 6.4).
+    #[serde(default, rename = "virtual", skip_serializing_if = "Option::is_none")]
+    pub is_virtual: Option<bool>,
+    /// With `include=annotations`: rating, flag, label, keywords, title, caption, favourite (6.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<serde_json::Value>,
+    /// With `include=albums`: how many albums the caller can see hold it (6.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub albums: Option<u32>,
+    /// In a collection's items: its position, caption, who added it and when (6.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -211,15 +211,26 @@ pub async fn upload_target(
 /// Where someone's uploads go when they say nothing: their chosen folder, else `Uploads/<today>` in their
 /// personal library, else in the first library they may write.
 pub fn default_target(app: &Arc<App>, p: &Principal) -> ApiResult<db::EntryRow> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    upload_folder(app, p, &[], &[&today])
+}
+
+/// A folder (made where missing) in the caller's upload folder: `chosen` under the folder they chose in their
+/// settings, else `names` under `Uploads` in their personal library, else in the first library they may write.
+pub fn upload_folder(
+    app: &Arc<App>,
+    p: &Principal,
+    chosen: &[&str],
+    names: &[&str],
+) -> ApiResult<db::EntryRow> {
     if let Some(id) = p.user.as_ref().and_then(|u| u.upload_to.clone())
         && let Ok(row) = app.db.read(|c| Ok(load(c, p, &id)))?
         && row.kind == Kind::Folder
         && !row.is_trashed()
         && crate::write::writable(app, p, &row).is_ok()
     {
-        return Ok(row);
+        return crate::write::ensure_folders(app, p, &row, chosen);
     }
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let (lib, p) = match crate::people::personal_library(app, p)? {
         // Made just now, perhaps: the caller's access is worked out again to include it.
         Some(l) => {
@@ -240,5 +251,7 @@ pub fn default_target(app: &Arc<App>, p: &Principal) -> ApiResult<db::EntryRow> 
     };
     let root_id = lib.root_id.read().clone();
     let root = app.db.read(|c| Ok(load(c, &p, &root_id)))??;
-    crate::write::ensure_folders(app, &p, &root, &["Uploads", &today])
+    let mut all = vec!["Uploads"];
+    all.extend_from_slice(names);
+    crate::write::ensure_folders(app, &p, &root, &all)
 }

@@ -131,6 +131,24 @@ fn configure(c: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Names and paths for search (docs/proposal.md, 6.6): an FTS5 index with the trigram tokenizer (substrings of
+/// file names), kept in step with `entries` by triggers, filled from it once when created.
+const SEARCH: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
+    name, path, content='entries', content_rowid='rowid', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS entries_fts_insert AFTER INSERT ON entries BEGIN
+    INSERT INTO entries_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
+END;
+CREATE TRIGGER IF NOT EXISTS entries_fts_delete AFTER DELETE ON entries BEGIN
+    INSERT INTO entries_fts(entries_fts, rowid, name, path) VALUES ('delete', old.rowid, old.name, old.path);
+END;
+CREATE TRIGGER IF NOT EXISTS entries_fts_update AFTER UPDATE OF name, path ON entries BEGIN
+    INSERT INTO entries_fts(entries_fts, rowid, name, path) VALUES ('delete', old.rowid, old.name, old.path);
+    INSERT INTO entries_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
+END;
+"#;
+
 /// The preview queue (indexer::preview_pass), in the inode order it is worked in: only the entries still to do,
 /// so looking at an empty queue reads nothing instead of the whole table. (The hash queue has `entries_sha`.)
 const TODO_INDEXES: &str = r#"
@@ -155,10 +173,19 @@ const ADDED_COLUMNS: &[(&str, &str)] = &[
         "entries",
         "taken_date TEXT GENERATED ALWAYS AS (substr(taken, 1, 10)) VIRTUAL",
     ),
+    // The album an upload joins once stored (docs/proposal.md, 5.1): kept with the upload, so one that finishes
+    // after a restart still joins it.
+    ("tus", "collection TEXT"),
 ];
 
 impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Db> {
+        Self::open_index(path, None)
+    }
+
+    /// `index.db`, its readers with `state.db` attached as `st` (when given): smart albums and searches join files
+    /// with their ratings and keywords in one statement (docs/proposal.md, 5.1). Writes never span the two.
+    pub fn open_index(path: &Path, state: Option<&Path>) -> anyhow::Result<Db> {
         let writer = Connection::open(path)?;
         configure(&writer)?;
         writer.execute_batch(SCHEMA)?;
@@ -175,7 +202,23 @@ impl Db {
             }
         }
         writer.execute_batch(TODO_INDEXES)?;
-        Self::with_writer(path, writer)
+        writer.execute_batch(SEARCH)?;
+        let state = state.map(|p| p.to_path_buf());
+        let manager = SqliteConnectionManager::file(path).with_init(move |c| {
+            c.busy_timeout(std::time::Duration::from_secs(10))?;
+            if let Some(st) = &state {
+                c.execute(
+                    "ATTACH DATABASE ? AS st",
+                    [st.to_string_lossy().to_string()],
+                )?;
+            }
+            c.pragma_update(None, "query_only", "ON")
+        });
+        let readers = r2d2::Pool::builder().max_size(8).build(manager)?;
+        Ok(Db {
+            writer: Mutex::new(writer),
+            readers,
+        })
     }
 
     /// Another database file in the data folder (`state.db`, `audit.db`) with its own schema and the same
@@ -256,6 +299,21 @@ impl Db {
             Ok(())
         })
     }
+}
+
+/// Fills the search index from `entries` the first time it exists (an index from before search).
+pub fn fill_search(db: &Db) -> anyhow::Result<()> {
+    if db.meta_get("search_filled")?.is_some() {
+        return Ok(());
+    }
+    db.write(|t| {
+        t.execute(
+            "INSERT INTO entries_fts(entries_fts) VALUES ('rebuild')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    db.meta_set("search_filled", b"1")
 }
 
 /// An entry as stored, with its parent's ID joined in.

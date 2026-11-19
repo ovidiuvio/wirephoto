@@ -1,6 +1,7 @@
 //! wirephoto: serves the photos on a machine's own disks to apps over HTTP (docs/design.md).
 
 pub mod accounts;
+pub mod annotations;
 pub mod app;
 pub mod audit;
 pub mod auth;
@@ -21,6 +22,8 @@ pub mod principal;
 pub mod problems;
 pub mod quota;
 pub mod resources;
+pub mod search;
+pub mod shares;
 pub mod state;
 pub mod status;
 pub mod tus;
@@ -52,7 +55,11 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
     // state.db first: on its first open it takes the secret and keys over from an index.db written before.
     let state = Arc::new(state::open(&config.data)?);
     let audit_db = Arc::new(audit::open(&config.data)?);
-    let db = Arc::new(db::Db::open(&config.data.join("index.db"))?);
+    let db = Arc::new(db::Db::open_index(
+        &config.data.join("index.db"),
+        Some(&config.data.join("state.db")),
+    )?);
+    db::fill_search(&db)?;
     let keys = auth::Keys::load(&state)?;
     let disk = preview::cache::DiskCache::open(
         &config.data.join("previews.redb"),
@@ -207,6 +214,7 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
         throttle: Default::default(),
         status_cache: Default::default(),
         timeline_cache: Default::default(),
+        collection_counts: Default::default(),
         usage_cache: Default::default(),
         libraries_all: RwLock::new(libraries),
         previews: Arc::new(preview::Previews::new(disk, pool, bg_pool, workers, memory)),
@@ -270,6 +278,9 @@ fn gpu_candidate(
 
 /// Starts indexing, watching and the background passes.
 pub fn start(app: &Arc<App>) {
+    if let Err(e) = http::organise::finish_pending(app) {
+        tracing::warn!("finishing actions a stop left halfway: {e:#}");
+    }
     for lib in &app.libraries() {
         tokio::spawn(indexer::run_library(app.clone(), lib.clone()));
     }

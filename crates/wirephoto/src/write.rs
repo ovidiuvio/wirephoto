@@ -274,10 +274,38 @@ pub async fn put_child(
     }
     let a = app.clone();
     let k = key.clone();
+    if crate::http::albumfolders::is_virtual(&folder) {
+        // Into an album shown as a folder: stored in its landing folder, then added (docs/proposal.md, 6.4).
+        let (parent, col) = tokio::task::spawn_blocking(move || {
+            crate::http::albumfolders::upload_parent(&a, &k, &folder)
+        })
+        .await??;
+        let r = save_new(
+            app.clone(),
+            key.clone(),
+            info.map(|i| i.0),
+            parent,
+            name,
+            headers,
+            body,
+        )
+        .await?;
+        if let Some(id) = r.extensions().get::<StoredEntry>().map(|s| s.0.clone()) {
+            tokio::task::spawn_blocking(move || {
+                crate::http::albumfolders::added(&app, &key, &col.id, &id)
+            })
+            .await?;
+        }
+        return Ok(r);
+    }
     let parent =
         tokio::task::spawn_blocking(move || a.db.read(|c| Ok(load(c, &k, &folder)))).await???;
     save_new(app, key, info.map(|i| i.0), parent, name, headers, body).await
 }
+
+/// The entry a `PUT` stored (or found), carried on its response for whoever called it in-process.
+#[derive(Clone)]
+pub struct StoredEntry(pub String);
 
 /// `PUT /v1/entries/{id}/content`: new contents for a file, saved as a NEW file beside it (the original is
 /// never overwritten): the same as `PUT` into its folder under its name, so identical bytes store nothing and
@@ -352,11 +380,15 @@ pub(crate) async fn store_new(
 ) -> ApiResult<Response> {
     let (entry, created) =
         store(app, key, info, parent, name, lib, tmp, sha, kept, started).await?;
+    let stored = StoredEntry(entry.id.clone());
     if !created {
-        return Ok(entry_response(entry));
+        let mut r = entry_response(entry);
+        r.extensions_mut().insert(stored);
+        return Ok(r);
     }
     let location = format!("/v1/entries/{}", entry.id);
     let mut r = entry_response(entry);
+    r.extensions_mut().insert(stored);
     *r.status_mut() = StatusCode::CREATED;
     r.headers_mut()
         .insert(header::LOCATION, location.parse().unwrap());
@@ -498,6 +530,26 @@ pub async fn post_entry(
 ) -> ApiResult<Response> {
     let req: CreateEntry =
         serde_json::from_slice(&body).map_err(|e| ApiError::invalid(e.to_string()))?;
+    if crate::http::albumfolders::is_virtual(&req.parent) {
+        let a = app.clone();
+        let e = tokio::task::spawn_blocking(move || {
+            crate::http::albumfolders::create(
+                &a,
+                &key,
+                &req.parent,
+                req.name,
+                req.kind,
+                req.copy_of,
+            )
+        })
+        .await??;
+        let location = format!("/v1/entries/{}", e.id);
+        let mut r = entry_response(e);
+        *r.status_mut() = StatusCode::CREATED;
+        r.headers_mut()
+            .insert(header::LOCATION, location.parse().unwrap());
+        return Ok(r);
+    }
     let started = std::time::Instant::now();
     let a = app.clone();
     let (op, detail) = match &req.copy_of {
@@ -724,6 +776,14 @@ pub async fn patch_entry(
 ) -> ApiResult<Response> {
     let patch: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&body)
         .map_err(|e| ApiError::invalid(format!("not a JSON object: {e}")))?;
+    if crate::http::albumfolders::is_virtual(&id) {
+        let a = app.clone();
+        let e = tokio::task::spawn_blocking(move || {
+            crate::http::albumfolders::patch(&a, &key, &id, &patch)
+        })
+        .await??;
+        return Ok(entry_response(e));
+    }
     for k in patch.keys() {
         if !matches!(k.as_str(), "name" | "parent" | "trashed") {
             return Err(ApiError::invalid(format!("{k} is not writable")));
@@ -884,6 +944,11 @@ fn rename(
 }
 
 /// Moves an entry into the library's trash: `.wirephoto-trash/<id>/<name>`.
+/// Moves an entry to its library's trash (Duplicates' "Keep this one").
+pub(crate) fn trash_entry(app: &App, lib: &Library, row: &EntryRow) -> ApiResult<EntryRow> {
+    trash(app, lib, row)
+}
+
 fn trash(app: &App, lib: &Library, row: &EntryRow) -> ApiResult<EntryRow> {
     if row.path.is_empty() {
         return Err(ApiError::conflict("a library's root cannot be deleted"));
@@ -1011,6 +1076,9 @@ pub async fn delete_entry(
 ) -> ApiResult<Response> {
     let a = app.clone();
     tokio::task::spawn_blocking(move || -> ApiResult<()> {
+        if crate::http::albumfolders::is_virtual(&id) {
+            return crate::http::albumfolders::delete(&a, &key, &id);
+        }
         if q.permanent.unwrap_or(false) {
             return Err(ApiError::invalid(
                 "deletes are never permanent: the entry goes to the trash, which the server empties",
@@ -1042,6 +1110,14 @@ pub async fn delete_entry(
 /// Permanently deletes trashed entries older than their library's `trash_days` (0: kept for good). The only
 /// permanent deletion there is.
 pub fn purge_trash(app: &App) -> anyhow::Result<()> {
+    match crate::collections::purge(app) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            "{n} collections deleted for good after {} days in the album trash",
+            crate::collections::TRASH_DAYS
+        ),
+        Err(e) => tracing::warn!("emptying the album trash: {e:#}"),
+    }
     for lib in &app.libraries() {
         if lib.cfg().trash_days == 0 || lib.is_offline() {
             continue;
