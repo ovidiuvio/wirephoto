@@ -40,6 +40,12 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
+    /// Sets a person's password, here on the server: for when it is forgotten. Reads the new password from
+    /// standard input (a line), ends that person's sign-ins, and needs nothing but the data folder.
+    SetPassword {
+        /// The person's name, as they sign in with it.
+        name: String,
+    },
     /// Pauses background work (reading files, making previews, hashing) until `resume`, also across
     /// restarts. Requests and changes on disk are still served and indexed.
     Pause,
@@ -147,6 +153,28 @@ fn open_db(config: &Config) -> anyhow::Result<wirephoto::db::Db> {
 }
 
 /// `state.db` (keys, people), taking over from an older index.db on its first open, as the server would.
+fn set_password(config: &Config, name: &str) -> anyhow::Result<()> {
+    let state = open_state(config)?;
+    let user = wirephoto::accounts::by_name(&state, name)?
+        .ok_or_else(|| anyhow::anyhow!("there is no person called {name}"))?;
+    eprint!(
+        "New password for {name} (at least {} characters): ",
+        wirephoto::accounts::MIN_PASSWORD
+    );
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let password = line.trim_end_matches(['\r', '\n']);
+    if password.chars().count() < wirephoto::accounts::MIN_PASSWORD {
+        anyhow::bail!(
+            "a password is at least {} characters",
+            wirephoto::accounts::MIN_PASSWORD
+        );
+    }
+    wirephoto::accounts::set_password(&state, &user.id, password)?;
+    eprintln!("Password set. {name} is signed out everywhere and signs in with the new one.");
+    Ok(())
+}
+
 fn open_state(config: &Config) -> anyhow::Result<wirephoto::db::Db> {
     std::fs::create_dir_all(&config.data)?;
     wirephoto::state::open(&config.data)
@@ -168,6 +196,7 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Command::Serve => tokio::runtime::Runtime::new()?.block_on(serve(config)),
         Command::Keys { command } => keys(config, command),
+        Command::SetPassword { name } => set_password(&config, &name),
         Command::Health => health(&config),
         Command::Cache { command } => cache(config, command),
         Command::Status { json } => status(&config, json),
