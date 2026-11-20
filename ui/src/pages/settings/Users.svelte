@@ -181,7 +181,7 @@
       <div class="field"><label for="u-p">Password <span class="t3" style="font-weight: 400">(optional)</span></label><input id="u-p" class="inp" type="password" autocomplete="new-password" bind:value={make.password} placeholder="Leave empty for an invitation link" /></div>
       <p class="hint" style="margin: 0">Without a password you get a one-time link to pass on; they choose their password there.</p>
       {#if make.error}<div class="note err"><Icon name="alert" /><span>{make.error}</span></div>{/if}
-      <div class="mfoot"><button class="btn" type="button" onclick={() => (make = null)}>Cancel</button><button class="btn pri" type="submit" disabled={make.busy || !make.name.trim() || (!!make.password && make.password.length < 10)}>{make.password ? 'Make the account' : 'Make an invitation'}</button></div>
+      <div class="mfoot"><button class="btn" type="button" onclick={() => (make = null)}>Cancel</button><button class="btn pri" type="submit" disabled={make.busy || !make.name.trim() || (!!make.password && make.password.length < 6)}>{make.password ? 'Make the account' : 'Make an invitation'}</button></div>
     </form>
   </Modal>
 {/if}

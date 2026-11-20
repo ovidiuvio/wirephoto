@@ -21,7 +21,7 @@
   let decode = $state<{ gpu: string; ffmpeg: string; heic: string } | null>(null);
 
   const host = location.host;
-  const pwShort = $derived(password.length > 0 && password.length < 10);
+  const pwShort = $derived(password.length > 0 && password.length < 6);
 
   async function makeAccount(e: Event) {
     e.preventDefault();
@@ -30,8 +30,8 @@
       error = 'This page needs the code from the server’s log: open the setup link it printed.';
       return;
     }
-    if (password.length < 10) {
-      error = 'The password needs at least 10 characters.';
+    if (password.length < 6) {
+      error = 'The password needs at least 6 characters.';
       return;
     }
     busy = true;
@@ -115,10 +115,10 @@
             <div class="field"><label for="su-name">Name</label><input id="su-name" class="inp" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required bind:value={name} placeholder="What you sign in with" /></div>
             <div class="field"><label for="su-display">Shown as <span class="t3" style="font-weight: 400">(optional)</span></label><input id="su-display" class="inp" type="text" autocomplete="name" bind:value={display} placeholder={name || 'Your name as others see it'} /></div>
             <div class="field"><label for="su-pw">Password</label><input id="su-pw" class="inp" type="password" autocomplete="new-password" required minlength="10" bind:value={password} /></div>
-            <span class="hint" style="font-size: 11px" class:err-text={pwShort}>At least 10 characters. A passkey can be added afterwards.</span>
+            <span class="hint" style="font-size: 11px" class:err-text={pwShort}>At least 6 characters. A passkey can be added afterwards.</span>
             {#if error}<div class="note err" role="alert"><Icon name="alert" /><span>{error}</span></div>{/if}
             <div class="mfoot">
-              <button class="btn pri" type="submit" disabled={busy || !name.trim() || password.length < 10}>{busy ? 'Making your account…' : 'Continue'}</button>
+              <button class="btn pri" type="submit" disabled={busy || !name.trim() || password.length < 6}>{busy ? 'Making your account…' : 'Continue'}</button>
             </div>
           </form>
         {:else if step === 1}

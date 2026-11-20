@@ -17,7 +17,7 @@
   async function accept(e: Event) {
     e.preventDefault();
     error = '';
-    if (password.length < 10) return void (error = 'A password is at least 10 characters.');
+    if (password.length < 6) return void (error = 'A password is at least 6 characters.');
     if (password !== again) return void (error = 'The two passwords are not the same.');
     busy = true;
     try {
@@ -46,9 +46,9 @@
           <input type="text" name="username" autocomplete="username" value={who.name} hidden />
           <div class="field"><label for="iv-p">Password</label><input id="iv-p" class="inp" type="password" autocomplete="new-password" required minlength="10" bind:value={password} /></div>
           <div class="field"><label for="iv-a">Again</label><input id="iv-a" class="inp" type="password" autocomplete="new-password" required bind:value={again} /></div>
-          <span class="hint" style="font-size: 11px">At least 10 characters.</span>
+          <span class="hint" style="font-size: 11px">At least 6 characters.</span>
           {#if error}<div class="note err" role="alert"><Icon name="alert" /><span>{error}</span></div>{/if}
-          <button class="btn pri wide" type="submit" disabled={busy || password.length < 10}>{busy ? 'Signing in…' : 'Set the password and sign in'}</button>
+          <button class="btn pri wide" type="submit" disabled={busy || password.length < 6}>{busy ? 'Signing in…' : 'Set the password and sign in'}</button>
         {:else if error}
           <h2>This invitation does not work</h2>
           <div class="note err" role="alert"><Icon name="alert" /><span>{error}</span></div>

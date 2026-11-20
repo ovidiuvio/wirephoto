@@ -22,7 +22,7 @@ use crate::util;
 
 pub const SESSION_COOKIE: &str = "wp_session";
 pub const SESSION_DAYS: i64 = 30;
-pub const MIN_PASSWORD: usize = 10;
+pub const MIN_PASSWORD: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

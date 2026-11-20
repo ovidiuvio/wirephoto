@@ -55,7 +55,7 @@
         session.user = (await api.updateMe({ display: edit.display.trim() })).user;
         toast({ title: 'You are shown as ' + session.user.display });
       } else if (edit.kind === 'password') {
-        if (edit.password.length < 10) throw new Error('A password is at least 10 characters.');
+        if (edit.password.length < 6) throw new Error('A password is at least 6 characters.');
         await api.updateMe({ password: edit.password, current: edit.current });
         toast({ title: 'Password changed', message: 'Other sessions stay signed in until they sign out.' });
       } else {
@@ -100,7 +100,7 @@
     <button class="btn sm" type="button" onclick={() => (edit = { ...blank, kind: 'name', display: session.user?.display || '' })}>Change</button>
   </div>
   <div class="srow">
-    <div><div class="lbl">Password</div><div class="hint">At least 10 characters.</div></div>
+    <div><div class="lbl">Password</div><div class="hint">At least 6 characters.</div></div>
     <button class="btn sm" type="button" onclick={() => (edit = { ...blank, kind: 'password' })}>Change</button>
   </div>
   <div class="srow">

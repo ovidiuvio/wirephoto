@@ -31,7 +31,8 @@ pub struct Facts {
 
 /// HEIC and HEIF decode through ffmpeg in this process's workers (an ffmpeg that reads tile grids): set at start.
 /// Without libheif built in, that is what makes them previewable.
-pub static HEIC_VIA_FFMPEG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static HEIC_VIA_FFMPEG: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn heic_via_ffmpeg() -> bool {
     HEIC_VIA_FFMPEG.load(std::sync::atomic::Ordering::Relaxed)

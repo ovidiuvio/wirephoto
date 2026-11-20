@@ -534,9 +534,21 @@ async fn a_link_shows_guests_only_what_it_names() {
     assert_eq!(s, 200);
     assert_eq!(v["title"], "Lisbon 2026");
     assert_eq!(v["count"], 2);
-    assert!(v["cover"]["focus"].is_null(), "no cover chosen: no focal point");
-    t.ok("PATCH", &format!("/v1/collections/{album}"), json!({"cover": b, "coverFocus": "0.25,0.75"})).await;
-    let (_, v) = json_of(t.guest("GET", &format!("/v1/s/{token}"), Some(&cookie), None).await).await;
+    assert!(
+        v["cover"]["focus"].is_null(),
+        "no cover chosen: no focal point"
+    );
+    t.ok(
+        "PATCH",
+        &format!("/v1/collections/{album}"),
+        json!({"cover": b, "coverFocus": "0.25,0.75"}),
+    )
+    .await;
+    let (_, v) = json_of(
+        t.guest("GET", &format!("/v1/s/{token}"), Some(&cookie), None)
+            .await,
+    )
+    .await;
     assert_eq!(v["cover"]["focus"], "0.25,0.75");
     let (_, items) = json_of(
         t.guest("GET", &format!("/v1/s/{token}/items"), Some(&cookie), None)
