@@ -29,12 +29,21 @@ pub struct Facts {
     pub previewable: bool,
 }
 
+/// HEIC and HEIF decode through ffmpeg in this process's workers (an ffmpeg that reads tile grids): set at start.
+/// Without libheif built in, that is what makes them previewable.
+pub static HEIC_VIA_FFMPEG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn heic_via_ffmpeg() -> bool {
+    HEIC_VIA_FFMPEG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Formats the server can decode into a preview.
 pub fn decodable(mime: &str) -> bool {
     matches!(
         mime,
         "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp" | "image/tiff"
     ) || (cfg!(feature = "heic") && matches!(mime, "image/heic" | "image/heif" | "image/avif"))
+        || (heic_via_ffmpeg() && matches!(mime, "image/heic" | "image/heif"))
 }
 
 /// Fills in a video's facts (duration, displayed size) from ffprobe in a decode worker; a video gets a poster
@@ -244,8 +253,22 @@ fn heif_facts(f: &mut Facts, src: &(impl ReadAt + ?Sized)) -> io::Result<()> {
     Ok(())
 }
 
+/// Without libheif: the size and EXIF from the container's boxes; previewable when ffmpeg decodes HEIC here.
 #[cfg(not(feature = "heic"))]
-fn heif_facts(_: &mut Facts, _: &(impl ReadAt + ?Sized)) -> io::Result<()> {
+fn heif_facts(f: &mut Facts, src: &(impl ReadAt + ?Sized)) -> io::Result<()> {
+    let bytes = src.read_at(0, src.size())?;
+    let Some((w, h, exif)) = heif::facts(&bytes) else {
+        return Ok(());
+    };
+    f.width = Some(w);
+    f.height = Some(h);
+    // The container's rotation is in the size above and applied when decoding: not the EXIF one again.
+    f.orientation = Some(1);
+    if let Some(x) = exif.as_deref().and_then(tiff::read_exif) {
+        apply_exif(f, &x);
+        f.orientation = Some(1);
+    }
+    f.previewable = heic_via_ffmpeg();
     Ok(())
 }
 

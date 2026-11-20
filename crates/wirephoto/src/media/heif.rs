@@ -226,6 +226,40 @@ pub fn transforms(file_head: &[u8]) -> Option<Vec<Transform>> {
     Some(out)
 }
 
+/// What the container says about the primary image without decoding it: its displayed size (`ispe`, after
+/// `irot` quarter turns) and its EXIF payload (the TIFF structure), for builds without libheif.
+pub fn facts(file: &[u8]) -> Option<(u32, u32, Option<Vec<u8>>)> {
+    let m = meta(file)?;
+    let mut size = None;
+    let mut turns = 0u8;
+    for (_, (typ, p)) in m.props_of(m.primary) {
+        match typ {
+            // A full box: version and flags, then width and height.
+            b"ispe" if p.len() >= 12 => {
+                size = Some((
+                    u32::from_be_bytes(p[4..8].try_into().ok()?),
+                    u32::from_be_bytes(p[8..12].try_into().ok()?),
+                ))
+            }
+            b"irot" => turns = turns.wrapping_add(p.first()? & 3),
+            _ => {}
+        }
+    }
+    let (w, h) = size?;
+    let (w, h) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+    // The EXIF item: a 4-byte offset to the TIFF header, then the payload.
+    let exif = m
+        .types
+        .iter()
+        .filter(|(_, t)| *t == b"Exif")
+        .find_map(|(id, _)| m.data(file, *id))
+        .and_then(|e| {
+            let off = u32::from_be_bytes(e.get(0..4)?.try_into().ok()?) as usize + 4;
+            e.get(off..).map(|x| x.to_vec())
+        });
+    Some((w, h, exif))
+}
+
 /// A HEIC grid as one HEVC stream: its tiles, row by row, as the frames of an Annex B elementary stream, so a
 /// single decoder (one GPU session) decodes them all.
 #[derive(Debug)]
@@ -395,5 +429,25 @@ mod tests {
             (2, 3, 1100, 734, 8, true)
         );
         assert_eq!(&g.stream[..4], &[0, 0, 0, 1]);
+    }
+}
+
+#[cfg(test)]
+mod facts_tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/fixtures/heic/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    #[test]
+    fn the_size_comes_from_the_boxes_after_their_rotation() {
+        let (w, h, _) = facts(&fixture("orientation-1.heic")).unwrap();
+        assert_eq!((w, h), (1100, 734));
+        // EXIF orientation 6 is stored as a quarter turn (irot): shown upright, it is taller than wide.
+        let (w, h, _) = facts(&fixture("orientation-6.heic")).unwrap();
+        assert_eq!((w, h), (734, 1100));
+        assert!(facts(&fixture("single-8bit.heic")).is_some());
+        assert!(facts(b"not a heif").is_none());
     }
 }

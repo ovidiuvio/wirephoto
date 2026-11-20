@@ -123,6 +123,7 @@ pub fn build(config: Config) -> anyhow::Result<(Arc<App>, axum::Router)> {
                     false
                 }
             };
+        media::HEIC_VIA_FFMPEG.store(heic_ffmpeg, std::sync::atomic::Ordering::Relaxed);
         if heic_ffmpeg {
             heic_route =
                 "ffmpeg (libheif for files with transparency, and what ffmpeg cannot read)".into();
