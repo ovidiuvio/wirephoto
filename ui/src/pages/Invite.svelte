@@ -44,7 +44,7 @@
           <h2>Welcome, {who.display}</h2>
           <p class="hint" style="margin-top: -6px">You sign in to {location.host} as <span class="mono">{who.name}</span>. Choose your password.</p>
           <input type="text" name="username" autocomplete="username" value={who.name} hidden />
-          <div class="field"><label for="iv-p">Password</label><input id="iv-p" class="inp" type="password" autocomplete="new-password" required minlength="10" bind:value={password} /></div>
+          <div class="field"><label for="iv-p">Password</label><input id="iv-p" class="inp" type="password" autocomplete="new-password" required minlength="6" bind:value={password} /></div>
           <div class="field"><label for="iv-a">Again</label><input id="iv-a" class="inp" type="password" autocomplete="new-password" required bind:value={again} /></div>
           <span class="hint" style="font-size: 11px">At least 6 characters.</span>
           {#if error}<div class="note err" role="alert"><Icon name="alert" /><span>{error}</span></div>{/if}

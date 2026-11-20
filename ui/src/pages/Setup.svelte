@@ -114,7 +114,7 @@
             {/if}
             <div class="field"><label for="su-name">Name</label><input id="su-name" class="inp" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required bind:value={name} placeholder="What you sign in with" /></div>
             <div class="field"><label for="su-display">Shown as <span class="t3" style="font-weight: 400">(optional)</span></label><input id="su-display" class="inp" type="text" autocomplete="name" bind:value={display} placeholder={name || 'Your name as others see it'} /></div>
-            <div class="field"><label for="su-pw">Password</label><input id="su-pw" class="inp" type="password" autocomplete="new-password" required minlength="10" bind:value={password} /></div>
+            <div class="field"><label for="su-pw">Password</label><input id="su-pw" class="inp" type="password" autocomplete="new-password" required minlength="6" bind:value={password} /></div>
             <span class="hint" style="font-size: 11px" class:err-text={pwShort}>At least 6 characters. A passkey can be added afterwards.</span>
             {#if error}<div class="note err" role="alert"><Icon name="alert" /><span>{error}</span></div>{/if}
             <div class="mfoot">

@@ -142,7 +142,7 @@
         <div class="field"><label for="a-d">Shown as</label><input id="a-d" class="inp" type="text" bind:value={edit.display} required /></div>
       {:else if edit.kind === 'password'}
         <div class="field"><label for="a-c">Current password</label><input id="a-c" class="inp" type="password" autocomplete="current-password" bind:value={edit.current} required /></div>
-        <div class="field"><label for="a-p">New password</label><input id="a-p" class="inp" type="password" autocomplete="new-password" bind:value={edit.password} required minlength="10" /></div>
+        <div class="field"><label for="a-p">New password</label><input id="a-p" class="inp" type="password" autocomplete="new-password" bind:value={edit.password} required minlength="6" /></div>
       {:else}
         <p class="hint" style="margin: 0">Uploads from the toolbar and the timeline go into a folder per day here.</p>
         <FolderPicker bind:value={edit.folder} start={uploadToId} />
